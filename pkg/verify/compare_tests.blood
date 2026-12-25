@@ -388,3 +388,91 @@ test "drifted strict replay and regress skip fast and full before returning Unkn
     )
     assert p_tail is verify.Proof.Unknown { reason: .DriftedReplay, .. }
 }
+
+priv fn response_comparison(options: verify.TrialOptions, fast: std.json.Value, oracle: std.json.Value) -> verify.Proof<()> {
+    verify.check_compare_json<u64>(
+        options,
+        |mut t: std.Tape| -> u64 { t.uint_span(0, 100000) },
+        |x: u64| -> std.json.Value { if x >= 1000 { fast.clone() } else { oracle.clone() } },
+        |_: u64| -> std.json.Value { oracle.clone() },
+    )
+}
+
+test "JSON comparison accepts identical responses" {
+    let value = std.json.decode<std.json.Value>("{\"result\":{\"error\":null}}")?
+    assert response_comparison(.{ seed: 23, trials: 8 }, value, value) is .Sampled { accepted: 8, .. }
+}
+
+test "JSON comparison localizes a missing member on the shrunk input and replay" {
+    let fast = std.json.decode<std.json.Value>("{\"result\":{\"error\":null}}")?
+    let oracle = std.json.decode<std.json.Value>("{\"result\":{}}")?
+    let hit = must_diverge(response_comparison(.{ name: "response", seed: 23, trials: 128, shrink_replays: 512 }, fast, oracle))
+    assert hit.input == "1000"
+    assert hit.shrink.replays > 0
+    let expected = "missing member at \"/result/error\": fast null, oracle <absent>"
+    assert hit.detail.contains(expected)
+    assert hit.fast == "null"
+    assert hit.oracle == "<absent>"
+    let .Some(token) = hit.token else { assert false; return }
+    let again = must_diverge(response_comparison(.{ replay: token.clone() }, fast, oracle))
+    assert again.detail.contains(expected)
+    assert again.token == hit.token
+    assert again.draws == hit.draws
+    assert again.input == hit.input
+    assert again.fast == hit.fast
+    assert again.oracle == hit.oracle
+}
+
+test "JSON comparison ignores object order and visits the first unequal key in lexical order" {
+    let fast = std.json.decode<std.json.Value>("{\"z\":2,\"a\":[{\"b\":true,\"a\":1}]}")?
+    let same = std.json.decode<std.json.Value>("{\"a\":[{\"a\":1,\"b\":true}],\"z\":2}")?
+    assert verify.json_difference(fast, same).is_none()
+    assert response_comparison(.{ seed: 23, trials: 8 }, fast, same) is .Sampled { accepted: 8, .. }
+
+    let changed = std.json.decode<std.json.Value>("{\"z\":3,\"a\":[{\"a\":1,\"b\":1}]}")?
+    let .Some(diff) = verify.json_difference(fast, changed) else { assert false; return }
+    assert diff.path == "/a/0/b"
+    assert diff.kind is .Type
+    assert diff.fast is .Some(.Bool(true))
+    assert diff.oracle is .Some(.Number { value }) && value.text == "1"
+}
+
+test "JSON comparison separates absent members from null and escapes pointer segments" {
+    let fast = std.json.decode<std.json.Value>("{\"a/b~c\":null}")?
+    let oracle = std.json.decode<std.json.Value>("{}")?
+    let .Some(extra) = verify.json_difference(fast, oracle) else { assert false; return }
+    assert extra.path == "/a~1b~0c"
+    assert extra.kind is .Missing
+    assert extra.fast is .Some(.Null)
+    assert extra.oracle.is_none()
+    let .Some(missing) = verify.json_difference(oracle, fast) else { assert false; return }
+    assert missing.kind is .Missing
+    assert missing.fast.is_none()
+    assert missing.oracle is .Some(.Null)
+}
+
+test "JSON comparison checks array positions before length" {
+    let fast = std.json.decode<std.json.Value>("[1,2,3]")?
+    let swapped = std.json.decode<std.json.Value>("[1,3,2]")?
+    let .Some(diff) = verify.json_difference(fast, swapped) else { assert false; return }
+    assert diff.path == "/1"
+    assert diff.kind is .Value
+    let short = std.json.decode<std.json.Value>("[1,2]")?
+    let .Some(length) = verify.json_difference(fast, short) else { assert false; return }
+    assert length.path.is_empty()
+    assert length.kind is .Length
+    let hit = must_diverge(response_comparison(.{ seed: 23, trials: 1 }, fast, short))
+    assert hit.detail.contains("length mismatch at root")
+    assert hit.fast == "<array length 3>"
+    assert hit.oracle == "<array length 2>"
+}
+
+test "JSON comparison retains repeated members and exact number text" {
+    let fast = std.json.decode<std.json.Value>("{\"n\":1,\"x\":null,\"n\":2}")?
+    let same = std.json.decode<std.json.Value>("{\"x\":null,\"n\":1,\"n\":2}")?
+    assert verify.json_difference(fast, same).is_none()
+    let changed = std.json.decode<std.json.Value>("{\"n\":1.0,\"n\":2,\"x\":null}")?
+    let .Some(diff) = verify.json_difference(fast, changed) else { assert false; return }
+    assert diff.path == "/n"
+    assert diff.kind is .Value
+}

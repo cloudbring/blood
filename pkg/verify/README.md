@@ -72,12 +72,27 @@ are empty.
 | `linear.blood` | `Spec.linearizable`, `Spec.try_linearizable`, `LinearOptions`, `Call<A>` (`Call.completed`, `Call.indeterminate`) | Wing–Gong search with Lowe's memo over coupled key components, enforcing real-time and per-client program order (including tied timestamps). Indeterminate calls have `return_t: .None` (`:info`). Malformed calls (`return_t < invoke_t`) yield `Violated` (`HistoryMalformed`). Set `LinearOptions.replay` to strictly replay a saved `bt1_` witness. |
 | `pbt.blood` | `verify.property`, `verify.check`, `TrialOptions` | Single-closure tape property testing (`(mut std.Tape) -> bool`) with ShortLex shrinking, `replay:`, and `regress:`. Zero total accepted trials return `Unknown` (`AllRejected` or `NoTrials`). |
 | `compare.blood` | `verify.compare`, `verify.check_compare` | Differential testing of `fast` vs `full` oracle sharing `TrialOptions`, shrinking, `replay:`, and `regress:`. |
+| `json_difference.blood` | `verify.json_difference`, `verify.check_compare_json` | Find the first difference in two decoded JSON values or report it on a shrunk compare witness. |
 | `run.blood` | `Spec.campaign`, `Spec.try_campaign`, `Spec.sweep`, `Spec.walk`, `campaign`, `sweep`, `simulate`, `simulate_with`, `replay_simulate`, `SweepMode`, `Harvest`, `Check` (takes `CampaignOptions` and `WalkOptions` from `model.blood`) | Randomized tape-backed campaigns and bug-harvesting sweeps over `Spec`, custom `Judge` impls (using `Trial` and returning `Check`), or closure-based simulations paired with `ReachTracker`. `Spec.walk` runs one `std.Gen` tape walk with `WalkOptions` (`max_steps = 64`, `deadlock = false`, `name = ""`), defaulting the suite name to `"walk"`. |
 | `shrink.blood` | `Judge`, `shrink` | Identity-locked ShortLex shrink driver over `std.tape.ShrinkCursor` (in `std/tape/shrink.blood`, with `std.tape.ShrinkCursor.Stats` and `std.tape.ShrinkCursor.Stage`). Shrinking is heuristic (bounded by `std.tape.ShrinkCursor`'s internal scan limit of 64 and the replay budget), so witnesses are small rather than guaranteed globally minimal. |
 | `reach.blood` | `ReachTracker` (`new`, `expect`, `always`, `always_or_unreachable`, `sometimes`, `reachable`, `unreachable`, `maximize`, `minimize`, `failed`, `immediate_failure`, `site`, `watermark`, `sites_len`, `merge`, `check_all`, `summary`), `SwarmMask` (`all`, `from_bits`, `bits`, `count`, `enabled`, `active_count`, `pick_enabled`), `swarm_mask`, `swarm_fault_mask` | Zero-ambient-state Antithesis-style reachability tracking, guidance watermarks, and Groce swarm masks (max 64 bits, enforced via private fields). Predeclare required sites with `rt.expect(.Always, name)` / `rt.expect(.Sometimes, name)` / `rt.expect(.Reachable, name)` to catch vacuous passes. |
 | `break_gate.blood` | `breaks`, `all_break`, `BreakOptions`, `BreakVerdict` (`render`), `SurvivedKind` | Fail-first mutation gate. Any non-`Violated` verdict (`Proved`, `Bounded`, `Sampled`, `Unknown`) reports `Survived`. `BreakOptions { op, kind }` pins the expected `FailureId`. |
 | `assert.blood` | `Proof.assert_ok`, `Proof.assert_proved`, `Proof.assert_violated`, `BreakVerdict.assert_caught`, `assert_all_break`, `ReachTracker.assert_all` | Consolidated test assertions delegating to `std.test.fail_msg` (`needs { std.test.Asserts }`). `assert_ok` accepts `Proved` or `Sampled`. |
 | `statechart.blood`, `mermaid.blood`, `trace.blood` | `@derive(verify.Statechart)`, `Statechart`, `ChartMark`, `ChartNode`, `StatechartAttrs`, `render_enum_statechart`, `Spec.render_statechart`, `Spec.replay_trace`, `Spec.format_proof`, `Spec.format_tape`, `ReplayTrace` | Projects enums/phase structs onto Mermaid `stateDiagram-v2` diagrams (`Statechart.chart_detail` defaults to `""`) and formats step-by-step graph and `bt1_` traces. Unreachable nodes are annotated only on `Proved` exact spaces; folded spaces are marked `representative-only`. |
+
+### Comparing JSON observations
+
+Use `verify.check_compare_json` with the same options and generator as `verify.check_compare`
+when both functions return `std.json.Value`. For example, comparing
+`{"result":{"error":null}}` with `{"result":{}}` reports a missing member at
+`/result/error` and shows `null` and `<absent>`. Pass the witness token back in
+`TrialOptions.replay` to reproduce the difference.
+
+For a single pair, `verify.json_difference(fast, oracle)` returns `.None` on agreement.
+Otherwise the difference carries a JSON Pointer, a kind (`Missing`, `Type`, `Value` or
+`Length`), and both optional JSON values. Object keys are visited in lexical order,
+with repeated keys paired in occurrence order. Arrays compare their common prefix
+before length. Number spellings are exact, so `1` and `1.0` differ.
 
 ### Liveness semantics
 
