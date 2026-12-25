@@ -272,9 +272,10 @@ priv fn daemon_run_invocation(
     defer release_cli_store_lease(std.mem.replace<Option<blood.drive_core.WorkspaceStore.Lease>>(mut req_lease, .None))
     // An explicit store was checked against the requested root. A stale client can send the
     // store's own root here even when the request came from a different checkout.
-    if inv.db_explicit && query_v2_cwd_root(mut disk) is .Some(here)
-        && !query_v2_same_root(disk, here, abs_root) {
-        return .Error { message: "daemon run request root does not match workspace discovered from cwd" }
+    if inv.db_explicit && query_v2_cwd_root(mut disk) is .Some(here) {
+        if !query_v2_same_root(disk, here, abs_root) {
+            return .Error { message: "daemon run request root does not match workspace discovered from cwd" }
+        }
     }
     inv.db = resolved.db
     let store_warning = resolved.warning
