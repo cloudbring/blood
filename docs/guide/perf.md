@@ -21,7 +21,7 @@ In code: `std.perf.now_ns()`, and per-thread `heap_allocs()`, `heap_bytes()` and
 
 ## Benchmarks
 
-`blood bench [-k SUBSTR] [--samples N] [--hw] [--save TAG] [--compare REF]` runs every public `bench_*` function (`mut b: std.perf.Bencher` -> `u64`, no `needs`, `fails`, `requires` or type params). Any matched benchmark declaring `needs` exits 1 (`unsupported_service_needs` in `--json`) before running any benchmark:
+`blood bench [-k SUBSTR] [--samples N] [--hw] [--save TAG] [--compare REF]` runs public `bench_*` functions like this one. No type parameters, `requires` or `fails`. A match with `needs` stops the run before execution (exit 1, `unsupported_service_needs`).
 
 ```blood
 pub fn bench_sum(mut b: std.perf.Bencher) -> u64 {
@@ -33,10 +33,12 @@ pub fn bench_sum(mut b: std.perf.Bencher) -> u64 {
 }
 ```
 
-- Release builds keep overflow checks. Compare with a rival that does too (`rustc -O -C overflow-checks=yes`) for the same CPU.
+In the last `--save` JSONL snapshot, add `"limits":{"heap_bytes":136,"buffer_copies":0}` to a row. `--compare` also checks these per-iteration maxima (or `insts`, `allocs`). Exceeding one exits 2. Missing rows or counters exit 1.
+
+- Match the CPU and release overflow checks (`rustc -O -C overflow-checks=yes`).
 - Try `blood build` with `--lto thin` (for a Linux target it needs `ld.lld`), `--opt 3`, or `--pgo generate` then `--pgo use=merged.profdata`. Re-profile after changes.
 - `BLOOD_THREADS` (`1..=4096`; `0`, invalid or `>4096` fall back to CPUs) sets `PoolTasks` width up to `Tasks.carrier_limit()`, `BLOOD_JOBS` compiler workers. `BLOOD_OBJ_CACHE=0` turns off the object cache.
-- When you build for your own system, `BLOOD_CPU` picks the CPU: `native` for this machine, `generic` for any, or a name Clang knows, such as `apple-m4`. The default is `x86-64-v3` (needs AVX2) on x86-64 and `apple-m1` on Apple silicon Macs.
+- Host `BLOOD_CPU` accepts `native`, `generic` or a Clang CPU name. Defaults are `x86-64-v3` (AVX2) and `apple-m1` on Apple silicon.
 - To check hot-path allocations, warm up, then verify `heap_allocs()` and `buffer_copies()` stay flat (per worker in parallel code).
 
 ## Budgets and overflow
