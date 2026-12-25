@@ -2,6 +2,52 @@
 /// site, and the `FaultJson` every command's `--json` report embeds.
 namespace blood.diag;
 
+/// Replace [byte_lo, byte_hi) in the evaluated file only if it still matches before.
+/// The report assigns diagnostic_index after sorting its diagnostics (zero based).
+@derive(std.Json)
+pub struct DiagnosticEdit {
+    pub diagnostic_index: u64 = 0
+    pub code: str
+    pub file: str
+    pub byte_lo: u32
+    pub byte_hi: u32
+    pub before: str
+    pub after: str
+}
+
+/// Only a checked read of an explicitly mut argument. A move, a closure parameter
+/// or a missing binder may require an ownership decision beyond this call.
+pub fn fault_edit(f: blood.drive_core.Fault, ctx: Option<DiagSpanContext>) -> Option<DiagnosticEdit> {
+    let .Rejected { diags } = f.why else { return .None }
+    if !(f.stage is .Check) || diags.len() != 1 { return .None }
+    let d = diags[0]
+    if !(d.code is .ConventionMismatch && d.site is .Expr && d.args.len() == 4
+        && d.args[0] is .Def && d.args[1] is .Num
+        && d.args[2] is .Conv { b: .View } && d.args[3] is .Conv { b: .Mut }) { return .None }
+    let .Some(.Store { ctx: store, .. }) = ctx else { return .None }
+    let .Some(anchor) = store.anchor else { return .None }
+    let r = resolve_store_site(store, d.site) ?? return .None
+    if r.span.path == "" || anchor.file_byte_lo.to_u64() + r.span.end > std.u32.MAX.to_u64() { return .None }
+
+    // The expression span excludes its binder. Require the exact argument token
+    // and adjacent keyword, leaving comments and more complex expressions alone.
+    let tokens = blood.parse_lex_for_parse(r.source) ?? return .None
+    for i in 1..tokens.len() {
+        let arg = tokens[i]
+        if arg.span.lo.to_u64() != r.span.start { continue }
+        let binder = tokens[i - 1]
+        if !(arg.kind is .Word && arg.span.hi.to_u64() == r.span.end
+            && binder.kind is .Keyword { k: .Mut }) { return .None }
+        let start = binder.span.lo.to_u64()
+        if r.source[start..r.span.start] != "mut " { return .None }
+        let (byte_lo, byte_hi) = anchored_file_bytes(start, r.span.start, store.anchor)
+        return .Some(DiagnosticEdit {
+            code: blood.code_name(d.code), file: r.span.path.clone(), byte_lo, byte_hi, before: "mut ", after: ""
+        })
+    }
+    .None
+}
+
 @derive(std.Json)
 priv struct DiagArgJson {
     priv kind: str, @std.Json(omit_empty: true) priv text: Option<str> = Option.None,

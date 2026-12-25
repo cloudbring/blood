@@ -68,3 +68,61 @@ test "eval-dx: blood guide's canonical package snippet loads, checks, lints and 
         assert g.contains("`let` is mutable by default (no `let mut`)")
     }
 }
+
+test "eval-dx: apply the JSON read argument edit and rebuild the program" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = build_scratch()?
+        defer { std.os.remove_all(dir) ?? () }
+        let root = "$dir/proj"
+        let db = "$dir/db"
+        let path = "src/app.blood"
+        b2b_put(root, "package.blood", "Package { name: \"app\", src: \"src\" }\n")
+        // The earlier item and multibyte text distinguish file bytes from item offsets or columns.
+        let source = "namespace app\n// café 🌱\npriv fn read(x: u8) -> u8 { x }\npub fn main() -> u8 { let x: u8 = 0; read(mut x) }\n"
+        b2b_put(root, path, source)
+        let check = CliInvocation { db: db.clone(), branch: "main", format: .Json, cmd: .Check { names: [] } }
+        let bad = tgt_run(check, root)?
+        assert bad.code == 1 && b2b_read(root, path) == source
+        let report = std.json.decode<V2Report>(bad.text.trim())?
+        assert report.diagnostics.len() == 1 && report.edits.len() == 1
+        let edit = report.edits[0]
+        assert edit.code == "convention_mismatch" && edit.file == path && edit.diagnostic_index == 0
+        let lo = edit.byte_lo.to_u64()
+        let hi = edit.byte_hi.to_u64()
+        assert source[lo..hi] == edit.before && edit.before == "mut " && edit.after == ""
+        let fixed = "${source[0..lo]}${edit.after}${source[hi..source.len()]}"
+        assert fixed == source.replace("read(mut x)", "read(x)")
+        b2b_put(root, edit.file, fixed)
+        let build = Command.Build { entry: "app.main", out: "$dir/app", dev: true }
+        let result = tgt_run(CliInvocation { cmd: build, ..check }, root)?
+        assert result.code == 0 && !result.text.contains("\"edits\"")
+        let output = std.sys.Process.run(std.sys.command("$dir/app"))?
+        assert output.status is .Code { code: 0 }
+    }
+}
+
+test "eval-dx: JSON edits skip ownership choices and preserve sorted diagnostic indices" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = build_scratch()?
+        defer { std.os.remove_all(dir) ?? () }
+        let root = "$dir/proj"
+        b2b_put(root, "package.blood", "Package { name: \"app\", src: \".\" }\n")
+        b2b_put(root, "app.blood", """
+namespace app
+priv fn consume(move x: str) {}
+priv fn read(x: str) {}
+pub fn zebra(x: str) { consume(x) }
+pub fn apple(x: str) { read(mut x) }
+pub fn explicit(x: str) { read(move x) }
+pub fn comment(x: str) { read(mut // keep me
+    x) }
+""")
+        let bad = tgt_run(CliInvocation { db: "$dir/db", branch: "main", format: .Json, cmd: .Check { names: [] } }, root)?
+        assert bad.code == 1
+        let report = std.json.decode<V2Report>(bad.text.trim())?
+        assert report.diagnostics.len() == 4 && report.edits.len() == 1
+        for line in report.diagnostics { assert line.contains("convention_mismatch") }
+        let edit = report.edits[0]
+        assert edit.diagnostic_index == 1 && report.diagnostics[edit.diagnostic_index].contains("app.apple")
+    }
+}

@@ -14,6 +14,7 @@ pub struct V2Report {
     evaluated: str
     roots: str
     diagnostics: Vec<str>
+    @std.Json(omit_empty: true) pub edits: Vec<blood.diag.DiagnosticEdit> = []
     causes: str
     answers: str
     defs: u64
@@ -159,20 +160,38 @@ priv struct VerdictRow {
     priv frame: Option<blood.diag.DiagFrame>
 }
 
-/// The JSON report's diagnostic lines, sorted in source order; `.None` when a fault cannot be decoded.
-fn qv2_messages(issues: [blood.query.QueryIssue], contexts: Map<blood_core.DefId, blood.diag.DiagSpanContext>) -> Option<Vec<str>> {
-    let rows: Vec<DiagSortKey> = []
+priv struct DiagnosticRow {
+    priv sort: DiagSortKey
+    priv edit: Option<blood.diag.DiagnosticEdit>
+}
+
+/// Keep each edit with the diagnostic it belongs to through source ordering.
+priv fn qv2_diagnostics(issues: [blood.query.QueryIssue], contexts: Map<blood_core.DefId, blood.diag.DiagSpanContext>) -> Option<(Vec<str>, Vec<blood.diag.DiagnosticEdit>)> {
+    let rows: Vec<DiagnosticRow> = []
     for issue in blood.query.reported_issues(issues) {
         let groups = qv2_diagnostic_groups(issue) ?? return .None
         let context = contexts.get_cloned(issue.member)
         for group in groups {
             let line = blood.diag.render_fault_with_context(group, context, .Compact)
-            rows.push(qv2_diag_sort_key(blood.diag.fault_source_location(group, context), move line))
+            let sort = qv2_diag_sort_key(blood.diag.fault_source_location(group, context), move line)
+            rows.push(DiagnosticRow { sort, edit: blood.diag.fault_edit(group, context) })
         }
     }
-    rows.sort_by(|a: DiagSortKey, b: DiagSortKey| -> std.Ordering { qv2_cmp_diag_sort_key(a, b) })
+    rows.sort_by(|a: DiagnosticRow, b: DiagnosticRow| -> std.Ordering { qv2_cmp_diag_sort_key(a.sort, b.sort) })
     let messages: Vec<str> = Vec.with_capacity(rows.len())
-    for row in move rows { messages.push(row.text) }
+    let edits: Vec<blood.diag.DiagnosticEdit> = []
+    for row in move rows {
+        let DiagnosticRow { sort, edit } = move row
+        let diagnostic_index = messages.len()
+        messages.push(sort.text)
+        let .Some(change) = move edit else { continue }
+        edits.push(blood.diag.DiagnosticEdit { diagnostic_index, ..change })
+    }
+    .Some((messages, edits))
+}
+
+fn qv2_messages(issues: [blood.query.QueryIssue], contexts: Map<blood_core.DefId, blood.diag.DiagSpanContext>) -> Option<Vec<str>> {
+    let (messages, _) = qv2_diagnostics(issues, contexts) ?? return .None
     .Some(messages)
 }
 
@@ -984,7 +1003,7 @@ priv fn qv2_json_render(mut cs: blood.query.QuerySession, records: u64, request:
     if used_replay && saw_base && record && clean_ws && cs.result.stats.install_fault is .None {
         let _ = (try std.sys.Fs.remove(evidence_base_file(request.cache_dir).path)).ok()
     }
-    let messages = qv2_messages(cs.result.issues.view_of(), contexts) ?? return blood.diag.Rendered { text: "error: malformed query diagnostic\n", code: 2u8 }
+    let (messages, edits) = qv2_diagnostics(cs.result.issues.view_of(), contexts) ?? return blood.diag.Rendered { text: "error: malformed query diagnostic\n", code: 2u8 }
     let e = QueryEvidence { key: qv2_evidence_key(cs.result.evaluated, request), obs, defs: count, packages: names.packages, bindings: names.bindings }
     // Only a green incremental workspace check is the question `qv2_repeat_json` answers.
     if record && obs.accepted && failures.len() == 0 && request.mode is .Incremental && blood.query.workspace_roots(request.scope) {
@@ -1004,6 +1023,7 @@ priv fn qv2_json_render(mut cs: blood.query.QuerySession, records: u64, request:
     work.evidence_products_read += ev_products_read
     stats.work = work
     let report = qv2_report(e, cs.result.owner.generation.value, cs.result.evaluated.fence.head.root, request.mode is .Cold, records, move messages, stats)
+    report.edits = move edits
     qv2_report_json(move report, obs.exit_code, failures)
 }
 
