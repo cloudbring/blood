@@ -1112,30 +1112,30 @@ test "a macOS LTO dylib and cdylib proof follows cc_path and notices its sibling
             lpt_write("$dir/llvm/bin/ld", "ld-v1\n")?
             lpt_chmod("$dir/llvm/bin/ld", 0o755)?
             lpt_write("$dir/llvm/lib/libLTO.dylib", "lto-v1\n")?
-            let .Some(p1) = prove_native_inputs(NativeLinkSpec {}, .Release, kind, "arm64-apple-darwin", "$dir/objs", cc_path.clone(), cc.clone(), mut disk) else {
+            let .Some(p1) = prove_native_inputs(NativeLinkSpec {}, .Release, kind, "arm64-apple-darwin", "$dir/objs", cc_path, cc, mut disk) else {
                 assert false
                 return
             }
             lpt_write("$dir/llvm/bin/ld", "ld-v2 longer\n")?
             lpt_chmod("$dir/llvm/bin/ld", 0o755)?
-            let .Some(p2) = prove_native_inputs(NativeLinkSpec {}, .Release, kind, "arm64-apple-darwin", "$dir/objs", cc_path.clone(), cc.clone(), mut disk) else {
+            let .Some(p2) = prove_native_inputs(NativeLinkSpec {}, .Release, kind, "arm64-apple-darwin", "$dir/objs", cc_path, cc, mut disk) else {
                 assert false
                 return
             }
             assert !p1.input_digest.eq(p2.input_digest)
             lpt_write("$dir/llvm/lib/libLTO.dylib", "lto-v2 longer\n")?
-            let .Some(p3) = prove_native_inputs(NativeLinkSpec {}, .Release, kind, "arm64-apple-darwin", "$dir/objs", cc_path.clone(), cc.clone(), mut disk) else {
+            let .Some(p3) = prove_native_inputs(NativeLinkSpec {}, .Release, kind, "arm64-apple-darwin", "$dir/objs", cc_path, cc, mut disk) else {
                 assert false
                 return
             }
             assert !p2.input_digest.eq(p3.input_digest)
             std.os.remove_all("$dir/llvm/lib/libLTO.dylib")?
-            let .Some(p4) = prove_native_inputs(NativeLinkSpec {}, .Release, kind, "arm64-apple-darwin", "$dir/objs", cc_path.clone(), cc.clone(), mut disk) else {
+            let .Some(p4) = prove_native_inputs(NativeLinkSpec {}, .Release, kind, "arm64-apple-darwin", "$dir/objs", cc_path, cc, mut disk) else {
                 assert false
                 return
             }
             assert !p3.input_digest.eq(p4.input_digest) && !p1.input_digest.eq(p4.input_digest)
-            let .Some(p5) = prove_native_inputs(NativeLinkSpec {}, .Release, kind, "arm64-apple-darwin", "$dir/objs", cc_path.clone(), cc.clone(), mut disk) else {
+            let .Some(p5) = prove_native_inputs(NativeLinkSpec {}, .Release, kind, "arm64-apple-darwin", "$dir/objs", cc_path, cc, mut disk) else {
                 assert false
                 return
             }
@@ -1940,7 +1940,7 @@ priv fn lpt_expect_mem_head(
     native_field(mut m, eff_cc)
     native_field(mut m, eff_target)
     native_field(mut m, lp_purpose_tag(purpose))
-    native_field(mut m, lp_kind_tag(kind))
+    native_field(mut m, link_kind_tag(kind))
     let raw_env_snap = provide { std.sys.SystemEnv } { std.sys.Env.snapshot() }
     for env_name in NATIVE_LINK_RAW_ENV {
         match raw_env_snap.get_bytes(env_name) {
