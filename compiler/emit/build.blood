@@ -557,6 +557,7 @@ pub fn emit_with_sources_for_build_archived(
     defer std.os.DirFd.close_quiet(move objs_fd)
     let t_scan = std.rt.monotonic_ns()
     let (plan, inp, scan) = emit_build_direct_input_scanned_labeled_for(move prog, purpose, cc_path, cc.clone(), objs_dir, eff_emitter, emit_width(), host_cache, !emit_receipt_oracle(cold_oracle), nominal_labels, !(host_cache_access is HostCacheAccess.ReadOnly), locate is compiler.LocateMode.Strip)?
+    blood.drive_core.trace_memory_phase("emit.leaves")
     let t_plan_end = std.rt.monotonic_ns()
     inp.host_cache_access = host_cache_access
     if !debug_labels.is_empty() {

@@ -260,6 +260,7 @@ priv fn emit_receipt_cold(folded: ShardPlan, mut inp: DirectEmitInput, receipts:
     let cold_backing = if keep_evidence && !sanitized { emit_receipt_host_cache(inp.backing_objs, objs_dir) } else { Option<str>.None }
     let cfg = EmitConfig { purpose, emitter: emitter.clone(), cc: cc.clone(), cc_path, host_cache: cold_host_cache, host_cache_access: inp.host_cache_access, remarks }
     let keep_ir = inp.keep_ir
+    blood.drive_core.trace_memory_phase("emit.cold.ir")
     let t_ir = std.rt.monotonic_ns()
     // Reuse `inp` in place instead of cloning all function units and the frozen emit table, then
     // drop remaining `pending`/`const_units`/unit payloads before invoking `compile_objects_backed`.
@@ -267,8 +268,10 @@ priv fn emit_receipt_cold(folded: ShardPlan, mut inp: DirectEmitInput, receipts:
     inp.host_cache = Option<str>.None
     inp.backing_objs = Option<str>.None
     let rendered_and_built = emit_direct_cold_plan(folded, mut inp, false)?
+    blood.drive_core.trace_memory_phase("emit.cold.release_input")
     emit_release_direct_input(mut inp)
     let t_publish = std.rt.monotonic_ns()
+    blood.drive_core.trace_memory_phase("emit.cold.glue")
     let (rendered, built, cold_glue) = rendered_and_built
     let n_built = built.len()
     let n = rendered.units.len()
@@ -291,7 +294,9 @@ priv fn emit_receipt_cold(folded: ShardPlan, mut inp: DirectEmitInput, receipts:
         (Vec.filled<Option<blood.Hash>>(n_built, .None), Set.new<blood.Hash>())
     }
     if emit_trim_before_compile(n, cfg, rt_cc, sanitized) { let _ = std.rt.trim_heap() }
+    blood.drive_core.trace_memory_phase("emit.cold.compile")
     let (rendered_out, run) = emit_compile_partitioned(move rendered, kinds, cfg, rt_cc, sanitized, scratch, cold_backing)?
+    blood.drive_core.trace_memory_phase("emit.cold.publish")
     // Linking and receipt publishing read objects, never IR: tally and release IR right after compile.
     let ir_bytes = emit_receipt_release_ir(mut rendered_out.units, keep_ir, workers)
     emit_maybe_trim_after_release(n, keep_ir, ir_bytes)

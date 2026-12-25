@@ -570,6 +570,7 @@ priv fn qv2_binary_archived(
     move std_archive: Option<blood.emit.StdArchiveRef>,
     output_mode: blood.drive_core.LinkOutputMode = .Default,
 ) needs { std.os.Libc, std.sys.Fs } fails { HostRefusal } {
+    blood.drive_core.trace_memory_phase("emit")
     blood.drive_core.advance_span(mut prof, mut phase, .Emit)
     let target = try { blood.drive_core.Target.parse_or_host(prog.target)? } catch {
         blood.drive_core.TargetInvalid.Unrecognized { text } => fail HostRefusal { text: blood.drive_core.unrecognized_target_message(text) }
@@ -651,6 +652,7 @@ priv fn qv2_binary_archived(
         blood.drive_core.record_stage(mut prof, stage, 0u64)
     }
     if result.compiled > 0 || obj_reused > 0 { blood.drive_core.record_reuse(mut prof, stage, obj_reused, result.compiled) }
+    blood.drive_core.trace_memory_phase("link")
     blood.drive_core.advance_excluding(mut prof, mut phase, .Link, result.cc_ns)
     // Only ELF `ld.lld` and COFF `lld-link` honor the shared ThinLTO cache policy; Mach-O `ld64`
     // and Wasm stay per-DB (ld64 would prune its shared directory unsynchronized).
@@ -1091,6 +1093,7 @@ fn qv2_artifacts(
     mut product: BuildProduct,
     move prefetched: Map<blood_core.Product, blood.query.LinkInputs>,
 ) -> Artifacts needs { std.os.Libc, std.sys.Fs } fails { HostRefusal } {
+    blood.drive_core.trace_memory_phase("artifacts")
     blood.drive_core.advance_span(mut prof, mut phase, .ArtifactPrep)
     let triple = qv2_target_triple(env.cmd)
     let cold_oracle = env.cache is ArtifactsCache.Scratch
@@ -1188,11 +1191,13 @@ fn qv2_artifacts(
             qv2_collect_unit_sources(link.units.view_of(), sites, env.source_request, std_source_request, .OnlyStd, mut sources)
             sources_complete = true
         }
+        blood.drive_core.trace_memory_phase("close")
         blood.drive_core.advance_span(mut prof, mut phase, .Close)
         let prog = try { cs.closed_with_link(root.product, link)? } catch {
             why => fail HostRefusal { text: "${root.name}: ${qv2_query_fault_text(why)}" }
         }
         if !dev && release_dbg_warning(link, prog, .Build) is .Some(warning) { product.warnings.push(warning) }
+        blood.drive_core.trace_memory_phase("product_prep")
         blood.drive_core.advance_span(mut prof, mut phase, .ProductPrep)
         let state = try { qv2_state_abi(prog, env.shape.state)? } catch {
             ef => fail HostRefusal { text: blood.diag.render_fault(blood.emit.emit_fault_to_fault(ef, root.name), .Compact) }
@@ -1280,6 +1285,7 @@ fn qv2_artifacts(
         let nominal_labels = try { prof_nominal_canonical(library, raw_labels)? } catch {
             gap => fail HostRefusal { text: "${root.name}: ${blood.drive_core.render_why_human(blood.drive.Why.Unsupported { gap })}" }
         }
+        blood.drive_core.trace_memory_phase("release_for_emit")
         blood.drive_core.advance_span(mut prof, mut phase, .ReleaseForEmit)
         let tmp_objs: Option<str> = if cold_oracle {
             let created = try { blood.drive_core.scratch_work_dir("blood-k2-objects")? } catch {

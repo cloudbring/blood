@@ -606,6 +606,8 @@ priv fn drive_run_parsed(mut disk: blood.drive_core.Disk, inv: CliInvocation, id
     let store_lease: Option<blood.drive_core.WorkspaceStore.Lease> = .None
     defer release_cli_store_lease(std.mem.replace<Option<blood.drive_core.WorkspaceStore.Lease>>(mut store_lease, .None))
     let db = inv.db.clone()
+    blood.drive_core.trace_memory_phase("discover")
+    defer blood.drive_core.trace_memory_phase("finish")
     let sp_open = blood.drive_core.start_span(mut prof, blood.drive_core.ProfileStage.Discover)
     // A store-opening verb in a plain directory refuses before it creates an empty `.blood/`.
     let standalone_profdata = match inv.cmd {
