@@ -69,6 +69,19 @@ blood load --stage-only .
 - `--failed` reruns the last failures, `--last` prints the last report, and `--slowest N` lists the
   slowest tests.
 
+## Read a test receipt
+
+In `blood --json test`, `scope` describes selection. Even `Workspace` can pass with a broken
+`main`. Read `verification.scope` alongside `ok` and the counts. `TestCones` covers selected
+tests and their dependencies, with `executed` counting fresh runs and `cached` counting reused
+verdicts. `Listing` reports listed tests only. `None` means there was no run, cache hit or
+listed test, as on an early refusal.
+
+`verification.unverified_entries` lists local manifest entries, or `null` when the package
+table was unavailable. A test can call an entry, but `symbol_coverage` remains `unknown`.
+`whole_package_verified` and `entry_link_verified` are both false. Run `blood check` for the
+whole checkout and `blood build ENTRY` for each executable you ship.
+
 ## Build options
 
 | Flag | Use |

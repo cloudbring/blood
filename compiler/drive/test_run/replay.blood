@@ -35,6 +35,8 @@ const K2_RUN_LIMIT: u64 = 67108864
 /// One request's place in the run cache: `slot` names the request, `content` everything it
 /// read from the checkout, and `key` that plus the K2 head the last admission left.
 struct K2RunProbe {
+    /// From the package table already bound into the probe key, including on frozen hits.
+    priv declared_entries: Option<Vec<str>> = .None
     dir: str = ""
     slot: str = ""
     content: Option<blood.Hash> = .None
@@ -863,6 +865,7 @@ priv fn k2_run_probe_inner(mut disk: blood.drive_core.Disk, inv: CliInvocation, 
     }
     let sources: Option<blood.Hash> = if compute_sources { .Some(qv2_sources_digest(program, capture.digests)) } else { .None }
     let probe = K2RunProbe {
+        declared_entries: .Some(k2_declared_entries(program))
         dir: dir.clone(), slot, content: .Some(content), key, base_slot, base_key, unbound_key, frozen_head
         sources, revocation, branch: inv.branch.clone(), build_mode: test_witness_build_mode(req)
     }
@@ -993,6 +996,7 @@ priv fn k2_run_recall_at(mut disk: blood.drive_core.Disk, db: str, frozen: bool,
             [n.clone() for n in rec.exclusions if k2_filter_matches(n.name, filter, exact)]
         }
         let r = K2Receipt {
+            declared_entries: probe.declared_entries.clone()
             scope: rec.scope, head: rec.head.clone(), generation: rec.generation, evaluated: rec.evaluated.clone()
             target: rec.target.clone(), compiler_hash: rec.compiler_hash.clone(), exclusions, omitted: rec.omitted
         }
@@ -1077,6 +1081,7 @@ priv fn k2_list_recall_at(frozen: bool, probe: K2RunProbe, slot: str, want_key: 
         [n.clone() for n in rec.exclusions if k2_filter_matches(n.name, filter, exact)]
     }
     let r = K2Receipt {
+        declared_entries: probe.declared_entries.clone()
         scope: rec.scope, head: rec.head.clone(), generation: rec.generation, evaluated: rec.evaluated.clone()
         target: rec.target.clone(), compiler_hash: rec.compiler_hash.clone(), source
         search_seconds: rec.search_seconds, replay: rec.replay.clone(), requested_engine

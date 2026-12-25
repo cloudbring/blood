@@ -2608,6 +2608,7 @@ fn k2_run_selected_with(mut disk: blood.drive_core.Disk, owner: blood.store_v2.S
     h.fail_fast = !req.list && req.fail_fast
     let r = K2Receipt {
         scope: selection.plan.scope, listing: req.list, head: qv2_hex(owner.owner().head.root), generation: owner.owner().generation.value
+        declared_entries: match h.program { .Some(p) => .Some(k2_declared_entries(p)), .None => .None }
         evaluated: qv2_hex(selection.plan.fence.head.root), target: h.target.clone(), compiler_hash: h.identity.image.hex()
         refusals: selection.plan.refused.clone(), exclusions: selection.plan.skipped.clone(), omitted: selection.plan.omitted
         requested_engine: req.effective_engine(), release: req.effective_release(), guard: req.effective_guard(), sanitizer: req.sanitizer, trace: req.trace

@@ -230,10 +230,25 @@ struct K2ChoiceRow {
     replay_passed: bool = false
 }
 
+@derive(Copy, std.Json)
+priv enum K2VerificationScope { None, Listing, TestCones }
+
+/// What this receipt can establish. A test may call an entry without verifying its
+/// executable, and a selected cone alone says nothing about which symbols ran.
+@derive(std.Json)
+priv struct K2Verification {
+    priv scope: K2VerificationScope
+    priv whole_package_verified: bool = false
+    priv entry_link_verified: bool = false
+    priv symbol_coverage: str = "unknown"
+    priv unverified_entries: Option<Vec<str>>
+}
+
 @derive(std.Json)
 struct K2ReceiptRow {
     route: str = "query-v2"
     scope: K2Scope = .Workspace
+    priv verification: K2Verification
     head: str = ""
     generation: u64 = 0
     evaluated: str = ""
@@ -309,6 +324,11 @@ fn k2_receipt_row(r: K2Receipt) -> K2ReceiptRow {
     let strip = !r.sanitized
     K2ReceiptRow {
         route: k2_route_name(r.route), scope: r.scope, head: r.head.clone(), generation: r.generation
+        verification: K2Verification {
+            scope: if r.executed > 0 || r.cached > 0 { .TestCones }
+                else if r.listed > 0 { .Listing } else { .None }
+            unverified_entries: r.declared_entries.clone()
+        }
         evaluated: r.evaluated.clone(), target: r.target.clone(), compiler_hash: r.compiler_hash.clone()
         source: r.source, search_seconds: r.search_seconds, replay: r.replay.clone()
         requested_engine: k2_engine_name(r.requested_engine),
