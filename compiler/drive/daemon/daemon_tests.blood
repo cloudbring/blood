@@ -791,7 +791,7 @@ test "daemon: stdio serve, per-request cwd switching, UDS backlog, and idle-exit
             assert daemon_endpoint_resolve("regfile/../.blood/store-main", "main", self_exe, "env").is_err()
 
             // Server runs symlinked-`.blood/` refusal on raw `inv.db` before resolving, rejects
-            // unresolved `missing/..`, and resolves `alias/..` to `p2`'s existing slot.
+            // unresolved `missing/..`, and refuses a client routing p1 to p2's store via an alias.
             let (r_sym, _) = daemon_handle_request(mut rel_srv, DaemonRequest { kind: .Run { cwd: canon_p1.clone(), root: canon_p1.clone(), default_db: ".blood/store-main", db_explicit: true, format: 0u8, args: ["--db", ".blood/link/../new", "check"] } })
             match r_sym {
                 .Ran { code, text, .. } => assert code == 2u8 && text.contains("refusing symlinked .blood/ store")
@@ -801,7 +801,12 @@ test "daemon: stdio serve, per-request cwd switching, UDS backlog, and idle-exit
             assert r_miss is .Error { .. }
             let p1_head_pre = std.sys.Fs.read("$p1/.blood/store-main/k2/HEAD")?
             dt_put("$p2/sub_a/a.blood", "namespace tiny.a;\n\npub fn answer() -> u64 { 77 }\n")?
-            let (r_alias, _) = daemon_handle_request(mut rel_srv, DaemonRequest { kind: .Run { cwd: canon_p1.clone(), root: canon_p2.clone(), default_db: ".blood/store-main", db_explicit: true, format: 0u8, args: ["--db", "alias/../.blood/store-main", "check"] } })
+            let (cross, _) = daemon_handle_request(mut rel_srv, DaemonRequest { kind: .Run { cwd: canon_p1.clone(), root: canon_p2.clone(), default_db: ".blood/store-main", db_explicit: true, format: 0u8, args: ["--db", "alias/../.blood/store-main", "check"] } })
+            assert cross is .Error { message } && message.contains("does not match workspace")
+            assert std.sys.Fs.read("$p2/.blood/store-main/k2/HEAD")? == p2_head_before
+
+            // Outside a project the same alias still resolves to p2's existing slot.
+            let (r_alias, _) = daemon_handle_request(mut rel_srv, DaemonRequest { kind: .Run { cwd: canon_empty.clone(), root: canon_p2.clone(), default_db: ".blood/store-main", db_explicit: true, format: 0u8, args: ["--db", "alias/../.blood/store-main", "check"] } })
             assert r_alias is .Ran { code: 0u8, .. }
             assert daemon_state_slot_count(rel_srv.state) == 2u64
             assert std.sys.Fs.read("$p2/.blood/store-main/k2/HEAD")? != p2_head_before
