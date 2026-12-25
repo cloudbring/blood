@@ -962,7 +962,7 @@ priv struct BuildOutput {
 
 /// Called only after publication or a verified hit. Cold and frozen builds have
 /// no finished receipt, so stamp their output here without saving anything.
-priv fn qv2_build_json(mut cs: blood.query.QuerySession, records: u64, request: blood.query.QueryRequest, inv: CliInvocation, image: blood.Hash, entry: str, mut disk: blood.drive_core.Disk, move product: BuildProduct, record: bool) -> blood.diag.Rendered needs { std.sys.Fs, std.os.Libc } {
+priv fn qv2_json_with_output(mut cs: blood.query.QuerySession, records: u64, request: blood.query.QueryRequest, inv: CliInvocation, image: blood.Hash, entry: str, mut disk: blood.drive_core.Disk, move product: BuildProduct, record: bool) -> blood.diag.Rendered needs { std.sys.Fs, std.os.Libc } {
     let digest: Option<blood.Hash> = if product.installed is .Some(done) {
         .Some(done.output.primary.digest)
     } else if inv.cmd is .Build { out, .. } && blood.emit.stamp_output_file(out, mut disk) is .Some(stamp) {
