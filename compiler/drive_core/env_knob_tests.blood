@@ -119,3 +119,76 @@ test "env_value_disabled matches trimmed lowercase 0, off, and none only" {
         assert !env_value_disabled(raw)
     }
 }
+
+test "jobs budget: 3072 MiB narrows an explicit two-worker request" {
+    provide { std.os.Libc } {
+        let jobs = knob_raw_env("BLOOD_JOBS")
+        let budget = knob_raw_env("BLOOD_MEMORY_BUDGET_MIB")
+        defer {
+            knob_restore_env("BLOOD_JOBS", jobs)
+            knob_restore_env("BLOOD_MEMORY_BUDGET_MIB", budget)
+        }
+        host_setenv("BLOOD_JOBS", "2")
+        host_setenv("BLOOD_MEMORY_BUDGET_MIB", "3072")
+        assert query_jobs() == 1
+        assert llvm_jobs() == 1
+    }
+}
+
+test "jobs budget: no budget preserves an explicit two-worker request" {
+    provide { std.os.Libc } {
+        let jobs = knob_raw_env("BLOOD_JOBS")
+        let budget = knob_raw_env("BLOOD_MEMORY_BUDGET_MIB")
+        defer {
+            knob_restore_env("BLOOD_JOBS", jobs)
+            knob_restore_env("BLOOD_MEMORY_BUDGET_MIB", budget)
+        }
+        host_setenv("BLOOD_JOBS", "2")
+        host_setenv("BLOOD_MEMORY_BUDGET_MIB", "")
+        assert query_jobs() == 2
+        assert llvm_jobs() == 2
+    }
+}
+
+test "jobs budget: injected RAM, RSS and phase estimates bound explicit and automatic widths" {
+    let low = job_plan_for(.Some(8), 16, .Some(32), 3072, .Some(1048576))
+    assert low.effective_mib == 3072 && low.source == "BLOOD_MEMORY_BUDGET_MIB"
+    assert low.query_workers == 1 && low.clang_workers == 1 && low.libllvm_workers == 3
+    assert job_plan_refusal(low) is .None
+    let ample = job_plan_for(.Some(8), 16, .Some(32), 24576, .Some(1048576))
+    assert ample.query_workers == 8 && ample.clang_workers == 8 && ample.libllvm_workers == 8
+    let host = job_plan_for(.Some(8), 16, .Some(6), 24576, .None)
+    assert host.source == "host" && host.effective_mib == 6144
+    assert host.query_workers == 3 && host.clang_workers == 2 && host.libllvm_workers == 6
+    let auto = job_plan_for(.None, 4, .None, 6144, .None)
+    assert auto.query_workers == 3 && auto.clang_workers == 2 && auto.libllvm_workers == 4
+    assert job_plan_refusal(auto) is .None
+    assert job_plan_for(.None, 4, .Some(0), 512, .None).query_workers == 1
+    assert job_plan_for(.None, 4, .Some(std.u64.MAX), std.u64.MAX, .None).clang_workers == 4
+}
+
+test "jobs budget: refuse measured exhaustion at the boundary and expose the preflight plan" {
+    let fits = job_plan_for(.None, 8, .None, 1, .Some(1048575))
+    assert job_plan_refusal(fits) is .None
+    let full = job_plan_for(.None, 8, .None, 1, .Some(1048576))
+    assert job_plan_refusal(full) is .Some(reason) && reason.contains("1048576") && reason.contains("BLOOD_MEMORY_BUDGET_MIB")
+    let prof = RunProfile.on(1)
+    assert !format_profile_json_with(prof, .None).contains("\"job_plan\"")
+    prof.job_plan = .Some(move full)
+    let report = format_profile_json_with(prof, .Some(2097152))
+    assert report.contains("\"job_plan\":{") && report.contains("\"preflight_rss_bytes\":1048576")
+    assert report.contains("\"effective_mib\":1") && report.contains("\"query_workers\":1")
+    assert report.contains("\"peak_rss_bytes\":2097152")
+}
+
+test "jobs budget: invalid explicit budgets refuse before compilation" {
+    provide { std.os.Libc } {
+        let old = knob_raw_env("BLOOD_MEMORY_BUDGET_MIB")
+        defer knob_restore_env("BLOOD_MEMORY_BUDGET_MIB", old)
+        let prof = RunProfile.off()
+        for raw in ["0", "abc", "-2", "+4", "18446744073709551616"] {
+            host_setenv("BLOOD_MEMORY_BUDGET_MIB", raw)
+            assert plan_compiler_jobs(mut prof) is .Some(reason) && reason.contains("positive")
+        }
+    }
+}

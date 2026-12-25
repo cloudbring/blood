@@ -94,6 +94,8 @@ test "daemon_wire: endpoint determinism, env allowlist, first-wins, eligibility,
     let unknown: Vec<str> = ["PATH=/usr/bin", "BLOOD_DAEMON=1", "BLOOD_RT_SCRUB=1"]
     assert daemon_env_digest(unknown.view_of()) is .Err(.UnknownBloodVar(_))
     assert daemon_env_digest(unknown.view_of()) == .Err(.UnknownBloodVar("BLOOD_RT_SCRUB"))
+    // Budgeted compilations must sample their own RSS before opening the store.
+    assert daemon_env_digest(["BLOOD_MEMORY_BUDGET_MIB=3072"]) == .Err(.UnknownBloodVar("BLOOD_MEMORY_BUDGET_MIB"))
     assert daemon_env_digest(["PATH=/usr/bin", "LD_PRELOAD=/libx.so"]) == .Err(.DisallowedLoader("LD_PRELOAD"))
     assert daemon_env_digest(["PATH=/usr/bin", "LD_AUDIT=/liba.so"]) == .Err(.DisallowedLoader("LD_AUDIT"))
     assert daemon_env_digest(["PATH=/usr/bin", "DYLD_INSERT_LIBRARIES=/libx.dylib"])
