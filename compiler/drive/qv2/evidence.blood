@@ -1,5 +1,30 @@
 namespace blood.drive;
 
+/// Primary linked output of a successful build. The path follows CLI resolution
+/// (relative to the launch directory unless absolute). Digest covers the primary
+/// file only, using BLAKE3 derive-key mode with the output file domain.
+@derive(std.Json, Eq)
+pub struct BuildArtifact {
+    pub entry: str
+    pub target: str
+    pub kind: str
+    pub path: str
+    pub profile: str
+    pub compiler_hash: str
+    pub digest_domain: str
+    @std.Json(omit_empty: true)
+    pub digest: Option<str>
+}
+
+priv fn qv2_build_artifact(cmd: Command, image: blood.Hash, entry: str, digest: Option<blood.Hash>) -> Option<BuildArtifact> {
+    let .Build { out, kind, dev, emit_ir: false, .. } = cmd else { return .None }
+    .Some(BuildArtifact {
+        entry: entry.clone(), target: qv2_target_triple(cmd), kind: blood.emit.link_kind_tag(kind)
+        path: out.clone(), profile: if dev { "dev" } else { "release" }, compiler_hash: image.hex()
+        digest_domain: blood.emit.dev_output_file_domain(), digest: digest.map { move hash => hash.hex() }
+    })
+}
+
 @derive(std.Json)
 pub struct V2Report {
     route: str
@@ -25,6 +50,8 @@ pub struct V2Report {
     rebuilds: u64
     seal_hit: bool
     work: blood.query.WorkLedger = blood.query.WorkLedger {}
+    @std.Json(omit_empty: true)
+    pub artifact: Option<BuildArtifact> = .None
 }
 
 fn qv2_hex(h: blood_core.ContentDigest) -> str {
@@ -636,7 +663,7 @@ fn qv2_report(e: QueryEvidence, generation: u64, evaluated: blood_core.ContentDi
 }
 
 priv fn qv2_json(mut cs: blood.query.QuerySession, records: u64, request: blood.query.QueryRequest, contexts: Map<blood_core.DefId, blood.diag.DiagSpanContext>, failures: [str]) -> blood.diag.Rendered needs { std.sys.Fs } {
-    qv2_json_with_output(mut cs, records, request, contexts, failures, .None, true)
+    qv2_json_render(mut cs, records, request, contexts, failures, .None, true, .None)
 }
 
 /// Batch-resolves non-skipped workspace declarations to their K2 `DefId`s so clean `--json`
@@ -927,12 +954,26 @@ priv fn qv2_fast_workspace_evidence(cs: blood.query.QuerySession, request: blood
     .Some((obs, members.len(), blood.query.ReplayBindings { packages: ids, bindings }, extra_pages))
 }
 
-/// `record` is false for a `--frozen` read, which leaves no evidence or product behind.
-fn qv2_json_with_output(mut cs: blood.query.QuerySession, records: u64, request: blood.query.QueryRequest, contexts: Map<blood_core.DefId, blood.diag.DiagSpanContext>, failures: [str], move output: Option<(str, BuildProduct)>, record: bool) -> blood.diag.Rendered needs { std.sys.Fs } {
-    qv2_json_render(mut cs, records, request, contexts, failures, move output, record, .None)
+priv struct BuildOutput {
+    priv dir: str
+    priv product: BuildProduct
+    priv artifact: Option<BuildArtifact>
 }
 
-priv fn qv2_json_render(mut cs: blood.query.QuerySession, records: u64, request: blood.query.QueryRequest, contexts: Map<blood_core.DefId, blood.diag.DiagSpanContext>, failures: [str], move output: Option<(str, BuildProduct)>, record: bool, move members: Option<Vec<(blood_core.DefName, blood_core.DefId)>>) -> blood.diag.Rendered needs { std.sys.Fs } {
+/// Called only after publication or a verified hit. Cold and frozen builds have
+/// no finished receipt, so stamp their output here without saving anything.
+priv fn qv2_build_json(mut cs: blood.query.QuerySession, records: u64, request: blood.query.QueryRequest, inv: CliInvocation, image: blood.Hash, entry: str, mut disk: blood.drive_core.Disk, move product: BuildProduct, record: bool) -> blood.diag.Rendered needs { std.sys.Fs, std.os.Libc } {
+    let digest: Option<blood.Hash> = if product.installed is .Some(done) {
+        .Some(done.output.primary.digest)
+    } else if inv.cmd is .Build { out, .. } && blood.emit.stamp_output_file(out, mut disk) is .Some(stamp) {
+        .Some(stamp.digest)
+    } else { .None }
+    let artifact = qv2_build_artifact(inv.cmd, image, entry, digest)
+    let output = BuildOutput { dir: "${inv.db}/k2-objects", product, artifact }
+    qv2_json_render(mut cs, records, request, Map.new(), [], .Some(move output), record, .None)
+}
+
+priv fn qv2_json_render(mut cs: blood.query.QuerySession, records: u64, request: blood.query.QueryRequest, contexts: Map<blood_core.DefId, blood.diag.DiagSpanContext>, failures: [str], move output: Option<BuildOutput>, record: bool, move members: Option<Vec<(blood_core.DefName, blood_core.DefId)>>) -> blood.diag.Rendered needs { std.sys.Fs } {
     let clean_ws = cs.is_clean() && failures.len() == 0 && request.mode is .Incremental &&
         request.index is .BranchGreen && blood.query.workspace_roots(request.scope) &&
         cs.result.owner == cs.result.evaluated.fence
@@ -1012,8 +1053,10 @@ priv fn qv2_json_render(mut cs: blood.query.QuerySession, records: u64, request:
             qv2_save_evidence_pin(request.cache_dir, QueryEvidence { key: pin_key, ..e.clone() })
         }
     }
-    if record && output is .Some((dir, product)) && obs.accepted && failures.len() == 0 {
-        build_product_save(dir, product, cs, .Some(e.clone()))
+    let artifact: Option<BuildArtifact> = .None
+    if obs.accepted && obs.exit_code == 0 && failures.len() == 0 && output is .Some(built) {
+        if record { build_product_save(built.dir, built.product, cs, .Some(e.clone())) }
+        artifact = built.artifact.clone()
     }
     // Read after the evidence, so the report counts the pages and blobs the evidence read too.
     let stats = cs.ledger()
@@ -1023,6 +1066,7 @@ priv fn qv2_json_render(mut cs: blood.query.QuerySession, records: u64, request:
     work.evidence_products_read += ev_products_read
     stats.work = work
     let report = qv2_report(e, cs.result.owner.generation.value, cs.result.evaluated.fence.head.root, request.mode is .Cold, records, move messages, stats)
+    report.artifact = move artifact
     report.edits = move edits
     qv2_report_json(move report, obs.exit_code, failures)
 }

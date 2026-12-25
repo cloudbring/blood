@@ -1,5 +1,47 @@
-/// Tests for `BLOOD_STD_STORE` override parsing in `compiler/drive/cli/resolve.blood`.
+/// Store selection and checkout boundaries for CLI invocations.
 namespace blood.drive;
+
+test "explicit stores refuse a different checkout before build and test dispatch" {
+    if std.os.target() is .Windows | .Wasm { return }
+    provide { std.os.Libc, std.sys.SystemFs } {
+        let dir = std.os.temp_dir(blood.drive_core.host_temp_dir(), "blood-explicit-store")?
+        defer { std.os.remove_all(dir) ?? () }
+        let cwd = blood.drive_core.call_cwd() ?? fail NotFound {}
+        defer { let _ = daemon_chdir(cwd) }
+        let disk = blood.drive_core.system_disk()
+        let a = "$dir/a"
+        let b = "$dir/b"
+        let db = "$dir/store"
+        for root in [a.clone(), b.clone()] {
+            std.os.mkdir_all("$root/sub")?
+            std.sys.write_text("$root/package.blood", "Package { name: \"app\" }\n")?
+        }
+        std.os.mkdir_all(db)?
+        k2_remember_root(mut disk, db, "main", a)
+        let recorded = checkout_dir_key(disk, a) ?? fail NotFound {}
+        let local = checkout_dir_key(disk, b) ?? fail NotFound {}
+        assert daemon_chdir("$b/sub")
+        let build = parse_args(["--db=$db", "build", "app.main", "-o", "out"], "", .Compact)?
+        let .Err(refusal) = cli_resolve_invocation_db(mut disk, build, .ReadWrite, .Require, .Suppress) else { assert false; return }
+        assert refusal.code == 2
+        assert refusal.text.contains("--db") && refusal.text.contains(recorded) && refusal.text.contains(local)
+        let env = parse_args(["--frozen", "test"], db, .Json)?
+        env.db_explicit = true
+        let .Err(json) = cli_resolve_invocation_db(mut disk, env, .ReadOnly, .Require, .Suppress) else { assert false; return }
+        assert json.code == 2
+        assert json.text.contains("BLOOD_DB") && json.text.contains("\"ok\":false")
+        assert k2_checkout_root(mut disk, db, "main") == .Some(recorded)
+
+        let load = parse_args(["--db", db.clone(), "load", ".."], "", .Compact)?
+        assert cli_resolve_invocation_db(mut disk, load, .ReadWrite, .Require, .Suppress) is .Ok
+        std.os.symlink(a, "$dir/alias")?
+        assert daemon_chdir("$dir/alias/sub")
+        assert cli_resolve_invocation_db(mut disk, build, .ReadWrite, .Require, .Suppress) is .Ok
+        assert daemon_chdir(b)
+        std.os.remove_all(a)?
+        assert cli_resolve_invocation_db(mut disk, build, .ReadWrite, .Require, .Suppress) is .Ok
+    }
+}
 
 test "resolve_std_store_with disables mounting for blank, 0, off, and none without ENOENT or fallback" {
     provide { std.os.Libc } {

@@ -157,7 +157,7 @@ priv fn lp_purpose_tag(p: blood.drive_core.EmitPurpose) -> str {
 
 
 
-priv fn lp_kind_tag(k: blood.drive_core.LinkKind) -> str {
+pub fn link_kind_tag(k: blood.drive_core.LinkKind) -> str {
     match k {
         .Executable => "exe"
         .HostExport => "host-export"
@@ -354,7 +354,7 @@ priv fn lp_proof_inputs_hold(
 ) -> bool needs { std.os.Libc } {
     if !disk.is_system() { return false }
     if !p.spec_digest.eq(want_spec_digest) { return false }
-    if !(p.cc == cc) || p.target != target || lp_purpose_tag(p.purpose) != lp_purpose_tag(purpose) || lp_kind_tag(p.kind) != lp_kind_tag(kind) {
+    if !(p.cc == cc) || p.target != target || lp_purpose_tag(p.purpose) != lp_purpose_tag(purpose) || link_kind_tag(p.kind) != link_kind_tag(kind) {
         return false
     }
     if p.target_flag != nplan.target_flag { return false }

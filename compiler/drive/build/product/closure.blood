@@ -704,6 +704,7 @@ fn build_product_second_chance(mut product: BuildProduct, mut cs: blood.query.Qu
         build_product_save(dir, product, cs, .Some(e.clone()))
         let stats = cs.ledger()
         let report = qv2_report(e, cs.result.owner.generation.value, cs.result.evaluated.fence.head.root, false, records, [], stats)
+        report.artifact = qv2_build_artifact(inv.cmd, identity.image, saved.name, .Some(saved.output.primary.digest))
         return .Hit(qv2_report_json(move report, 0, []))
     }
     if disk.is_system() { blood.drive_core.link_sweep_stale_for_output(out) }

@@ -54,6 +54,8 @@ struct K2SlowTest {
 struct K2Receipt {
     route: K2Route = .QueryV2
     scope: K2Scope = .Workspace
+    /// Local manifest entries in the checkout. Absent when no package table was available.
+    priv declared_entries: Option<Vec<str>> = .None
     head: str = ""
     generation: u64 = 0
     evaluated: str = ""
@@ -106,6 +108,10 @@ struct K2Receipt {
     priv retry_vetoed: bool = false
     ok: bool = false
     exit_code: u8 = 2
+}
+
+priv fn k2_declared_entries(program: blood.drive_core.PkgProgram) -> Vec<str> {
+    [p.entry.clone() for p in program.pkgs if !p.is_external && p.entry != ""]
 }
 
 priv const K2_SUPERSEDED_SELECTION_MSG: str = "superseded K2 test selection"

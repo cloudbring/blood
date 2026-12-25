@@ -1,0 +1,126 @@
+namespace verify.recording_tests
+
+@derive(Copy)
+priv struct Unavailable { priv retry: u64 }
+
+priv service Seats {
+    fn available(route: str) -> u64 fails { Unavailable };
+}
+
+priv layer Seats.Memory: Seats {
+    fn available(route: str) -> u64 fails { Unavailable } {
+        if route == "north" { return 8 }
+        fail Unavailable { retry: 3 }
+    }
+}
+
+priv fn capacity(second: str) -> u64 needs { Seats } {
+    let first = Seats.available("north") ?? 0
+    first + (Seats.available(second) ?? 0)
+}
+
+test "a working provider distinguishes a different result" {
+    provide { Seats.Memory } {
+        assert capacity("east") == 8
+        assert capacity("north") != capacity("east")
+    }
+}
+
+priv fn reply(outcome: Result<u64, Unavailable>) -> u64 fails { Unavailable } {
+    match outcome {
+        .Ok(value) => value,
+        .Err(error) => fail error,
+    }
+}
+
+priv layer Seats.Record(log: verify.Recorder<str, Result<u64, Unavailable>>): Seats needs { Seats } {
+    fn available(route: str) -> u64 fails { Unavailable } {
+        let outcome = try Seats.available(route)
+        log.record(route, outcome)
+        reply(outcome)?
+    }
+}
+
+priv layer Seats.Replay(player: verify.Playback<str, Result<u64, Unavailable>>): Seats {
+    fn available(route: str) -> u64 fails { Unavailable } {
+        let .Some(outcome) = player.next(route) else { fail Unavailable { retry: 0 } }
+        reply(outcome)?
+    }
+}
+
+priv fn record_capacity() -> verify.Recording<str, Result<u64, Unavailable>> needs { std.test.Asserts } {
+    verify.record<str, Result<u64, Unavailable>> { log =>
+        provide { Seats.Memory, Seats.Record(log) } {
+            assert capacity("east") == 8
+        }
+    }
+}
+
+test "offline replay returns the recorded value and typed failure" {
+    record_capacity().replay { player =>
+        provide { Seats.Replay(player) } {
+            assert (try Seats.available("north")) is .Ok(8)
+            assert (try Seats.available("east")) is .Err(Unavailable { retry: 3 })
+        }
+    }?
+}
+
+test "the guard detects a changed second request" {
+    provide { Seats.Memory } {
+        assert capacity("west") == capacity("east")
+    }
+    let result = try record_capacity().replay { player =>
+        provide { Seats.Replay(player) } {
+            assert capacity("west") == 8
+        }
+    }
+    assert result is .Err(.Mismatch { at: 2, remaining: 1 })
+}
+
+test "finishing a prefix reports all the missing calls" {
+    let result = try record_capacity().replay { _ => () }
+    assert result is .Err(.Missing { at: 1, remaining: 2 })
+}
+
+test "extra calls fail even after a complete replay" {
+    let result = try record_capacity().replay { player =>
+        provide { Seats.Replay(player) } {
+            assert capacity("east") == 8
+            assert (try Seats.available("north")) is .Err(Unavailable { retry: 0 })
+        }
+    }
+    assert result is .Err(.Extra { at: 3 })
+}
+
+@derive(Copy, std.Eq)
+priv enum Request {
+    Reserve { count: u64 },
+    Cancel { count: u64 },
+}
+
+test "reordered operations stop replay at the first mismatch even if retried" {
+    let recording = verify.record<Request, str> { log =>
+        log.record(.Reserve { count: 2 }, "done")
+        log.record(.Cancel { count: 2 }, "done")
+    }
+    let result = try recording.replay { player =>
+        assert player.next(.Cancel { count: 2 }).is_none()
+        assert player.next(.Reserve { count: 2 }).is_none()
+    }
+    assert result is .Err(.Mismatch { at: 1, remaining: 2 })
+}
+
+test "repeated requests keep separate answers and independent replay positions" {
+    let recording = verify.record<str, u64> { log =>
+        log.record("north", 8)
+        log.record("north", 7)
+    }
+    let partial = try recording.clone().replay { player =>
+        assert player.next("north") is .Some(8)
+    }
+    assert partial is .Err(.Missing { at: 2, remaining: 1 })
+    recording.replay { player =>
+        assert player.next("north") is .Some(8)
+        assert player.next("north") is .Some(7)
+    }?
+}

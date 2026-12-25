@@ -1279,6 +1279,52 @@ test "second-chance artifact lookup hits on unrelated and EOF comments, unrelate
     }
 }
 
+test "--json build identifies the selected entry and never reports a previous output on failure" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = std.os.temp_dir(sse_tmp(), "build-json")?
+        defer { std.os.remove_all(dir) ?? () }
+        let root = "$dir/app"
+        let db = "$dir/db"
+        let out = "$dir/out/program.exe"
+        bp_write("$root/package.blood", "Package { name: \"app\", entry: \"app.first\" }\n")?
+        bp_write("$root/main.blood", "namespace app\npub fn first() -> u8 { 17 }\npub fn second() -> u8 { 29 }\n")?
+        let check = bp_run_inv(db, root, .Json, false, .Check { names: [] })?
+        assert check.code == 0
+        assert !check.text.contains("\"artifact\"")
+
+        // A frozen build has no finished product to supply the digest.
+        let inferred = bp_run_inv(db, root, .Json, true, .Build { entry: "", out: out.clone() })?
+        assert inferred.code == 0
+        let .Some(first) = std.json.decode<V2Report>(inferred.text.trim())?.artifact else { return assert false }
+        assert first.entry == "app.first"
+        assert first.path == out
+        assert first.profile == "release"
+        assert first.kind == "exe"
+        assert first.target == blood.drive_core.host_target_triple()
+        let image = blood.Hash { a: 1, b: 2, c: 3, d: 4 }
+        assert first.compiler_hash == image.hex()
+        assert first.digest_domain == blood.emit.dev_output_file_domain()
+        assert first.digest == .Some(blood.digest(first.digest_domain, std.sys.Fs.read(out)?).hex())
+
+        let cmd = Command.Build { entry: "app.second", out: out.clone() }
+        let explicit = bp_run_inv(db, root, .Json, false, cmd)?
+        assert explicit.code == 0
+        let .Some(second) = std.json.decode<V2Report>(explicit.text.trim())?.artifact else { return assert false }
+        assert second.entry == "app.second"
+        assert second.path == out
+        let bytes = std.sys.Fs.read(out)?
+        assert second.digest == .Some(blood.digest(second.digest_domain, bytes).hex())
+        assert second.digest != first.digest
+
+        bp_write("$root/main.blood", "namespace app\npub fn second() -> u8 { false }\n")?
+        let failed = bp_run_inv(db, root, .Json, false, cmd)?
+        assert failed.code != 0
+        assert !std.json.decode<V2Report>(failed.text.trim())?.ok
+        assert !failed.text.contains("\"artifact\"")
+        assert std.sys.Fs.read(out)? == bytes
+    }
+}
+
 test "second-chance --json build preserves answers and roots across unrelated edits and refreshes evidence" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
         if blood.drive_core.host_target().is_windows() { return }
@@ -1299,6 +1345,8 @@ test "second-chance --json build preserves answers and roots across unrelated ed
         let ino0 = bp_ino(out)
         let r0 = bp_receipt(db) ?? fail std.sys.io(std.sys.IoKind.NotFound, "missing json receipt")
         let e0 = r0.evidence ?? fail std.sys.io(std.sys.IoKind.NotFound, "missing json evidence")
+        let .Some(artifact) = std.json.decode<V2Report>(j0.text.trim())?.artifact else { return assert false }
+        assert artifact.digest == .Some(r0.installed.output.primary.digest.hex())
 
         // Unrelated fn edit: second-chance hit keeps inode, advances generation, keeps answers digest.
         bp_write("$root/other.blood", "namespace app;\nfn unused() -> u8 { 2 }\n")?
@@ -1308,11 +1356,13 @@ test "second-chance --json build preserves answers and roots across unrelated ed
         let r1 = bp_receipt(db) ?? fail std.sys.io(std.sys.IoKind.NotFound, "missing refreshed json receipt")
         let e1 = r1.evidence ?? fail std.sys.io(std.sys.IoKind.NotFound, "missing refreshed json evidence")
         assert e1.obs.projections == e0.obs.projections
+        assert std.json.decode<V2Report>(j1.text.trim())?.artifact == .Some(artifact.clone())
         assert r1.owner.generation.value > r0.owner.generation.value
 
         // Unchanged --json repeat hits first-chance using refreshed evidence.
         let j2 = bp_run_inv(db, root, .Json, false, cmd)?
         assert j2.code == 0u8 && bp_ino(out) == ino0 && j2.text.contains(qv2_hex(e1.obs.roots)) && j2.text.contains("\"seal_hit\":true")
+        assert std.json.decode<V2Report>(j2.text.trim())?.artifact == .Some(artifact)
     }
 }
 
@@ -3610,7 +3660,7 @@ test "build_product persists and replays pgo_report on first- and second-chance 
         let hit_fb = {
             let saved_fb = bp_capture_stderr_begin(err_fb_path.clone())?
             defer { bp_capture_stderr_end(saved_fb) }
-            build_product_hit(mut p_check, mut disk, inv_json, root.clone(), owner)
+            build_product_hit(mut p_check, mut disk, inv_json, root, owner, blood.Hash { a: 1, b: 2, c: 3, d: 4 })
         }
         assert hit_fb is .None
         let err_fb_raw = std.sys.Fs.read(err_fb_path)?
