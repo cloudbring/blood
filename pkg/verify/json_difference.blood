@@ -1,0 +1,132 @@
+namespace verify
+
+/// A JSON Pointer (empty at the root) and the observations there.
+/// An absent object member is .None, distinct from .Some(.Null).
+pub struct JsonDifference {
+    pub path: str,
+    pub kind: JsonDifference.Kind,
+    pub fast: Option<std.json.Value>,
+    pub oracle: Option<std.json.Value>,
+}
+
+@derive(Copy, Eq)
+pub enum JsonDifference.Kind {
+    Missing,
+    Type,
+    Value,
+    Length,
+}
+
+/// Finds the first difference in decoded JSON. Visit object keys in lexical order,
+/// pairing repeated keys in their original order. Visit array indices in order before
+/// comparing lengths. Numbers retain their exact text as in std.json.Value.
+pub fn json_difference(fast: std.json.Value, oracle: std.json.Value) -> Option<JsonDifference> {
+    let kind: JsonDifference.Kind = match fast {
+        .Object { keys, values } => {
+            if oracle is .Object { keys: other_keys, values: other_values } {
+                return object_difference(keys, values, other_keys, other_values)
+            }
+            .Type
+        },
+        .List { items } => {
+            if oracle is .List { items: other } {
+                for i in 0..std.num.min(items.len(), other.len()) {
+                    if json_difference(items.get(i), other.get(i)) is .Some(diff) {
+                        diff.path = "/${i}${diff.path}"
+                        return .Some(diff)
+                    }
+                }
+                if items.len() == other.len() { return .None }
+                .Length
+            } else { .Type }
+        },
+        .Null => if oracle is .Null { return .None } else { .Type },
+        .Bool => if oracle is .Bool { .Value } else { .Type },
+        .Number => if oracle is .Number { .Value } else { .Type },
+        .Str => if oracle is .Str { .Value } else { .Type },
+    }
+    if kind is .Value && fast == oracle { return .None }
+    .Some(JsonDifference { path: "", kind, fast: .Some(fast.clone()), oracle: .Some(oracle.clone()) })
+}
+
+priv fn member_order(keys: buf<str>, values: buf<std.json.Value>) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..std.num.min(keys.len(), values.len()) { order.push(i) }
+    order.sort_by { a, b => keys.get(a).cmp(keys.get(b)) }
+    order
+}
+
+priv fn member_path(key: str) -> str {
+    let escaped = key.replace("~", "~0").replace("/", "~1")
+    "/${escaped}"
+}
+
+priv fn object_difference(
+    keys: buf<str>, values: buf<std.json.Value>,
+    other_keys: buf<str>, other_values: buf<std.json.Value>,
+) -> Option<JsonDifference> {
+    let left = member_order(keys, values)
+    let right = member_order(other_keys, other_values)
+    for i in 0..std.num.max(left.len(), right.len()) {
+        if i == right.len() || (i < left.len() && keys.get(left[i]) < other_keys.get(right[i])) {
+            return .Some(JsonDifference {
+                path: member_path(keys.get(left[i])), kind: .Missing,
+                fast: .Some(values.get(left[i]).clone()), oracle: .None,
+            })
+        }
+        if i == left.len() || other_keys.get(right[i]) < keys.get(left[i]) {
+            return .Some(JsonDifference {
+                path: member_path(other_keys.get(right[i])), kind: .Missing,
+                fast: .None, oracle: .Some(other_values.get(right[i]).clone()),
+            })
+        }
+        if json_difference(values.get(left[i]), other_values.get(right[i])) is .Some(diff) {
+            diff.path = "${member_path(keys.get(left[i]))}${diff.path}"
+            return .Some(diff)
+        }
+    }
+    .None
+}
+
+/// Uses json_difference for both trial agreement and the reduced witness. The
+/// violation detail names the path and kind. RenderedInput.Diff shows only the
+/// observations there, summarizing containers to avoid dumping whole responses.
+pub fn check_compare_json<I: std.Show>(
+    options: TrialOptions,
+    gen: |mut std.Tape| -> I from {},
+    fast: |I| -> std.json.Value from {},
+    full: |I| -> std.json.Value from {},
+) -> Proof<()> {
+    check_compare_by<I, std.json.Value>(
+        options, gen, fast, full,
+        { a, b => json_difference(a, b).is_none() },
+        { a, b => render_json_difference(a, b) },
+    )
+}
+
+priv fn render_json_difference(fast: std.json.Value, oracle: std.json.Value) -> Comparison {
+    let .Some(diff) = json_difference(fast, oracle) else {
+        return Comparison { fast: "<replay agreed>", oracle: "<replay agreed>" }
+    }
+    let reason = match diff.kind {
+        .Missing => "missing member",
+        .Type => "type mismatch",
+        .Value => "value mismatch",
+        .Length => "length mismatch",
+    }
+    let path = if diff.path.is_empty() { "root" } else { std.json.encode(diff.path) }
+    Comparison {
+        location: ", ${reason} at ${path}",
+        fast: render_observation(diff.fast),
+        oracle: render_observation(diff.oracle),
+    }
+}
+
+priv fn render_observation(value: Option<std.json.Value>) -> str {
+    let .Some(v) = value else { return "<absent>" }
+    match v {
+        .List { items } => "<array length ${items.len()}>",
+        .Object => "<object>",
+        .Null | .Bool | .Number | .Str => "${v}",
+    }
+}
