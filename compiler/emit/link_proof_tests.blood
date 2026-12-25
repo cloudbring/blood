@@ -1940,7 +1940,7 @@ priv fn lpt_expect_mem_head(
     native_field(mut m, eff_cc)
     native_field(mut m, eff_target)
     native_field(mut m, lp_purpose_tag(purpose))
-    native_field(mut m, lp_kind_tag(kind))
+    native_field(mut m, link_kind_tag(kind))
     let raw_env_snap = provide { std.sys.SystemEnv } { std.sys.Env.snapshot() }
     for env_name in NATIVE_LINK_RAW_ENV {
         match raw_env_snap.get_bytes(env_name) {

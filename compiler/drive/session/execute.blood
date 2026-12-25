@@ -991,7 +991,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
             product.key = .Some(key)
         }
         if qv2_build_product_layer1_ok("${inv.db}/k2-objects", product, inv, lib, disk) {
-            if build_product_hit(mut product, mut disk, inv, root, owner) is .Some(answer) {
+            if build_product_hit(mut product, mut disk, inv, root, owner, identity.image) is .Some(answer) {
                 warnings = move product.warnings
                 if read_stats { if policy.write_cap() is .Some(wcap) { admit_save_stats(wcap, mut disk, stat_path, stat_key, stats) } }
                 qv2_record_seal_hit(mut prof)
@@ -1649,7 +1649,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
                         blood.drive_core.RunProfile.add_emit(mut prof, blood.drive_core.EmitProfile { artifact_hit: true })
                         blood.drive_core.RunProfile.add_receipt_stats(mut prof, 1, 0, 0)
                         blood.drive_core.advance_span(mut prof, mut phase, .Render)
-                        let out = qv2_json_with_output(mut cs, records, request, Map.new(), [], .Some(("${db}/k2-objects", move product)), true)
+                        let out = qv2_build_json(mut cs, records, request, inv, identity.image, selected[0].name, mut disk, move product, true)
                         qv2_return_query_session(move cs_guard, mut resident, move cs)
                         return out
                     }
@@ -1703,7 +1703,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
                 observed_cc = std.mem.take(mut product.observed_cc)
                 warnings = product.warnings.clone()
                 if fmt is .Json {
-                    let out = qv2_json_with_output(mut cs, records, request, Map.new(), [], .Some(("${db}/k2-objects", move product)), record)
+                    let out = qv2_build_json(mut cs, records, request, inv, identity.image, selected[0].name, mut disk, move product, record)
                     qv2_return_query_session(move cs_guard, mut resident, move cs)
                     return out
                 }
