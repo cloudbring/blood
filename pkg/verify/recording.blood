@@ -1,0 +1,96 @@
+/// Ordered service interactions for a single test. A recording layer calls the provider first,
+/// then records its answer. The replay layer needs only the playback handle.
+namespace verify
+
+@derive(Copy)
+priv struct Interaction<Q, R> {
+    priv request: Q,
+    priv outcome: R,
+}
+
+/// Borrow this handle in a recording layer. Calls are ordered by record time.
+pub struct Recorder<Q, R> {
+    priv calls: Shared<Mutex<Vec<Interaction<Q, R>>>>,
+}
+
+/// Run a recording layer within this scope. Only requests explicitly recorded are kept.
+pub fn record<Q: std.Portable + std.Storable, R: std.Portable + std.Storable>(
+    body: Recorder<Q, R> -> (),
+) -> Recording<Q, R> {
+    let recorder = Recorder { calls: Shared.new_mutex(Vec.new<Interaction<Q, R>>()) }
+    body(recorder)
+    let Recorder { calls } = move recorder
+    let saved = calls.with_mutex { mut entries => std.mem.take(mut entries) }
+    calls.release_mutex()
+    Recording { calls: saved }
+}
+
+/// Keep an owned snapshot. Use an enum for multiple operations and Result for fallible replies.
+pub fn Recorder.record<Q: std.Portable + std.Clone, R: std.Portable + std.Clone>(
+    recorder: Recorder<Q, R>, request: Q, outcome: R,
+) {
+    recorder.calls.with_mutex { mut calls =>
+        calls.push(Interaction { request: request.clone(), outcome: outcome.clone() })
+    }
+}
+
+/// A test-local sequence of typed requests and replies. Clone before replay to reuse it.
+pub struct Recording<Q, R> {
+    priv calls: Vec<Interaction<Q, R>>,
+}
+
+@derive(Copy)
+priv struct Position {
+    priv matched: u64,
+    priv stopped: bool,
+}
+
+/// Borrow this handle in a replay layer. The enclosing replay checks for divergence on exit.
+pub struct Playback<Q, R> {
+    priv recording: Recording<Q, R>,
+    priv position: Shared<Mutex<Position>>,
+}
+
+/// Return the recorded reply only on an exact match. The first wrong or extra request stops
+/// playback. This and every later call return None, without consulting any provider.
+pub fn Playback.next<Q: std.Eq, R: std.Clone>(player: Playback<Q, R>, request: Q) -> Option<R> {
+    let matched: Option<u64> = player.position.with_mutex { mut pos =>
+        let i = pos.matched
+        if pos.stopped || i == player.recording.calls.len() || player.recording.calls[i].request != request {
+            pos.stopped = true
+            .None
+        } else {
+            pos.matched += 1
+            .Some(i)
+        }
+    }
+    let .Some(index) = matched else { return .None }
+    .Some(player.recording.calls[index].outcome.clone())
+}
+
+/// One-based first divergent call. Remaining counts all unmatched expected calls, including
+/// the mismatched one. No arguments or replies are included.
+@derive(Copy, std.Eq, std.Show)
+pub enum Playback.Error {
+    Mismatch { at: u64, remaining: u64 },
+    Extra { at: u64 },
+    Missing { at: u64, remaining: u64 },
+}
+
+/// Succeeds only if every recorded request matched and no more requests were made.
+pub fn Recording.replay<Q, R>(
+    move recording: Recording<Q, R>, body: Playback<Q, R> -> (),
+) fails { Playback.Error } {
+    let player = Playback { recording, position: Shared.new_mutex(Position { matched: 0, stopped: false }) }
+    body(player)
+    let Playback { recording: saved, position } = move player
+    let pos = position.with_mutex { mut p => p }
+    position.release_mutex()
+    let remaining = saved.calls.len() - pos.matched
+    let at = pos.matched + 1
+    if pos.stopped {
+        if remaining == 0 { fail .Extra { at } }
+        fail .Mismatch { at, remaining }
+    }
+    if remaining > 0 { fail .Missing { at, remaining } }
+}

@@ -152,6 +152,38 @@ test "fast matches reference oracle" (seed: u64) {
 }
 ```
 
+### Recording service calls
+
+Use `verify.record` when two executions can return the same value after making different
+requests. A wrapping layer calls its provider and records selected request and reply pairs.
+For multiple operations, include the operation in a request enum. For fallible operations,
+record `try Service.operation(...)` as a `Result` so the replay layer can return the value
+or raise the original typed failure.
+
+```blood
+let recording = verify.record<str, Result<u64, Unavailable>> { log =>
+    provide { Seats.Memory, Seats.Record(log) } {
+        assert capacity("east") == 8
+    }
+}
+recording.replay { player =>
+    provide { Seats.Replay(player) } {
+        assert capacity("east") == 8
+    }
+}?
+```
+
+The [complete example](recording_tests.blood) defines both adapters. The recording layer
+calls `log.record(request, outcome)`. The offline layer uses only `player.next(request)`.
+It maps `.None` to an allowed service failure. Even if the caller handles that failure,
+replay reports the first mismatch or extra call when the block ends. It also rejects an
+unconsumed suffix. Positions start at one. Only positions and counts appear in errors.
+
+Recordings hold owned copies in memory for the test. Use synthetic data. Calls match in
+the order they were recorded, so use a deterministic sequence. This API does not record
+scheduling or serialize calls into a replay token. The handles use `Shared<Mutex<...>>`
+for layer state, so run these tests with the native engine. They require no host capabilities.
+
 ### Replay tokens
 
 In-process asserting shells and formatters (`verify.property`, `verify.compare`, `Spec.campaign`,
