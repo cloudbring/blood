@@ -662,6 +662,14 @@ priv fn cli_resolve_invocation_db_with(
                 if cli_check_explicit_db_boundary(inv.db, db_from_env, recorded, inv.format) is .Some(refusal) {
                     return .Err(refusal)
                 }
+                // Only load deliberately selects a new checkout. Cache and daemon management
+                // address the store itself without reading a checkout.
+                if !(inv.cmd is .Load | .Cache | .Daemon) && project_root is .Some(here)
+                    && !query_v2_same_root(disk, recorded, here) {
+                    let source = if db_from_env { "BLOOD_DB" } else { "--db" }
+                    let message = "$source ${std.text.fmt_quoted(inv.db)} belongs to workspace ${std.text.fmt_quoted(recorded)}, but the current workspace is ${std.text.fmt_quoted(here)}. Run from the recorded workspace or use a different store."
+                    return .Err(cli_usage_refusal(message, inv.format))
+                }
             }
             return .Ok((CliResolvedDb { db: inv.db.clone() }, .None))
         }
