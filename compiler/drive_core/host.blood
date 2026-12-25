@@ -200,8 +200,7 @@ pub fn exit_code(status: std.sys.Exit) -> u32 {
 pub const CALLS_ENV: str = "BLOOD_CALLS"
 pub const CALLS_OFF: str = "off"
 
-/// std.sys.Env is read-only. Keep the process-wide writes used for child inheritance
-/// behind host_setenv, with the platform-specific entry points private to the driver.
+/// Process environment operations for daemon cleanup and test fixtures.
 priv extern service DriveEnvSys {
     @target(os: "linux", os: "macos", os: "wasm")
     fn setenv(name: str, value: str, overwrite: i32) -> i32 fails { std.os.Errno } = "setenv";
@@ -209,17 +208,6 @@ priv extern service DriveEnvSys {
     fn unsetenv(name: str) -> i32 fails { std.os.Errno } = "unsetenv";
     @target(os: "windows")
     fn putenv_s(name: str, value: str) -> i32 = "_putenv_s";
-}
-
-/// Sets environment variable `name` to `value` in the compiler driver process for child test and
-/// tool processes it spawns. Ignores invalid names or embedded NUL bytes.
-pub fn host_setenv(name: str, value: str) needs { std.os.Libc } {
-    if name.len() == 0 || name.contains("=") || name.contains("\0") || value.contains("\0") { return }
-    if std.os.target() is .Windows {
-        provide { DriveEnvSys } { let _ = DriveEnvSys.putenv_s(name, value) }
-    } else {
-        provide { DriveEnvSys } { let _ = (try DriveEnvSys.setenv(name, value, 1)).ok() }
-    }
 }
 
 /// Removes environment variable `name` from the compiler driver process (distinct from setting
@@ -287,11 +275,6 @@ pub fn host_exec_replace(path: str, args: Vec<str>, env: std.sys.EnvMap) -> u8 n
             }
         }
     }
-}
-
-/// Sets `BLOOD_<suffix>` to `value` (`""` clears it).
-pub fn host_set_knob(suffix: str, value: str) needs { std.os.Libc } {
-    host_setenv(std.text.concat("BLOOD_", suffix), value)
 }
 
 priv const GIB_BYTES: u64 = 1073741824u64
