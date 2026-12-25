@@ -647,6 +647,7 @@ priv fn emit_build_direct_input_scanned_labeled_with(move prog: blood.query.Clos
 
 priv fn emit_build_direct_input_scanned_labeled_for(move prog: blood.query.ClosedBundle, purpose: blood.drive_core.EmitPurpose, cc_path: str, cc: CcIdentity, objs_dir: str, emitter: compiler.UnitEmitterId, workers: u64, host_cache: Option<str>, cached: bool, nominal_labels: Map<blood.link.LayoutId, str>, allow_create_key: bool, omit_blames: bool) -> (ShardPlan, DirectEmitInput, EmitScanStats) needs { std.os.Libc } fails { EmitFault } {
     let t0 = std.rt.monotonic_ns(); let target = compiler.target_from_triple(prog.target) ?? fail EmitFault.InvalidTarget { target: prog.target.clone() }
+    blood.drive_core.trace_memory_phase("emit.scan")
     let disk_cached = cached && objs_dir != ""
     if disk_cached {
         let objs_fd: std.os.DirFd = emit_ensure_real_dir(objs_dir)?
@@ -678,6 +679,7 @@ priv fn emit_build_direct_input_scanned_labeled_for(move prog: blood.query.Close
     let ScanOutcome { flags, leaves, hints, all_refs, hits, misses } = move sc
     emit_maybe_budget_audit(prog, all_refs, flags, collect, workers)
     let stats = EmitScanStats { ns: blood.drive_core.profile_since_ns(t0, std.rt.monotonic_ns()), hits, misses }
+    blood.drive_core.trace_memory_phase("emit.plan")
     let use_cache = disk_cached && !emit_receipt_oracle(false)
     let epath = if use_cache { emit_plan_cache_path(objs_dir, if omit_blames { "entry-unit-strip" } else { "entry-unit" }, EMIT_ENTRY_CACHE_DOMAIN, prog.roots(), prog.entry_abi, purpose) } else { "" }
     let spath = if use_cache { emit_plan_cache_path(objs_dir, "plan-stamps", EMIT_PLAN_STAMPS_DOMAIN, prog.roots(), prog.entry_abi, purpose) } else { "" }

@@ -1466,3 +1466,19 @@ test "profile: select residual returns None when any Select span lacks a child b
     record_stage(mut zero_replay, .EvidenceReplay, 0)
     assert profile_stage_residual_ns(zero_replay, .Select) == .Some(5_000_000)
 }
+
+test "memory trace: one complete line retains clock, pid, current RSS and earlier peak" {
+    let row = memory_phase_line("emit.cold.ir", 41, 9876543210, .Some(512), .Some(8192))
+    assert pt_valid_json(row)
+    assert row == "{\"memory_trace\":1,\"phase\":\"emit.cold.ir\",\"pid\":41,\"monotonic_ns\":9876543210,\"rss_bytes\":512,\"peak_rss_bytes\":8192}\n"
+}
+
+test "memory trace: unsupported probes stay null independently and labels cannot split lines" {
+    let missing = memory_phase_line("a\nb", 2, 7, .None, .Some(77))
+    assert pt_valid_json(missing)
+    assert missing.contains("\"phase\":\"a\\nb\"")
+    assert missing.contains("\"rss_bytes\":null,\"peak_rss_bytes\":77")
+    let partial = memory_phase_line("link", 2, 8, .Some(0), .None)
+    assert pt_valid_json(partial)
+    assert partial.contains("\"rss_bytes\":0,\"peak_rss_bytes\":null")
+}

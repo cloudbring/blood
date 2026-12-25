@@ -121,6 +121,21 @@ tvOS 17.4, visionOS 1.1 and watchOS 26 (10.4 in the simulator), or newer.
 `bench_*` function; [`perf.md`](guide/perf.md) explains both. To time the compiler itself, add
 `--self-profile` to a command that uses the store, such as `check`, `test` or `build`.
 
+For builds that may be killed before the final report, run
+`BLOOD_MEMORY_TRACE=1 blood build --release ENTRY 2>build.log`. The compiler writes
+one JSON line to stderr at each major checkpoint. Filter for `"memory_trace":1`
+to separate records from diagnostics. The last complete line survives an interrupted
+build. Leave the variable unset for ordinary builds.
+
+Each line identifies the phase being entered, the compiler PID, monotonic time in
+nanoseconds, current RSS and the lifetime peak in bytes. Unsupported counters are
+`null`. The values exclude child processes. An increased peak belongs to the
+interval **before** the new checkpoint. For a kill during a phase, sample the same
+PID externally using the same monotonic clock. The cold path separates scanning,
+planning, IR generation, compilation and publication. A cache hit can skip stages.
+The `finish` checkpoint indicates a normal return through the driver, including
+error returns. Check the exit code for success.
+
 To try a `std/` change in another project, build it into an empty folder with
 `blood build --std-store DIR`, then run that same `blood` there with `BLOOD_STD_STORE=DIR`.
 

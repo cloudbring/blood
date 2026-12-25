@@ -342,6 +342,27 @@ pub fn clock_now_ns() -> u64 { std.perf.now_ns() }
 /// phase line and a `--profile` row never disagree about what a nanosecond is.
 priv const TEST_PROFILE_ENV: str = "BLOOD_TEST_PROFILE"
 
+/// A progress record survives a kill before the final self-profile. The process high-water
+/// mark can predate this phase. Only an increase between checkpoints localizes a new peak.
+priv fn memory_phase_line(phase: str, pid: u64, at_ns: u64, rss: Option<u64>, peak: Option<u64>) -> str {
+    let current = match rss { .Some(n) => "$n", .None => "null" }
+    let high = match peak { .Some(n) => "$n", .None => "null" }
+    let row = json_obj([
+        ("memory_trace", "1"), ("phase", json_str(phase)), ("pid", "$pid"),
+        ("monotonic_ns", "$at_ns"), ("rss_bytes", current), ("peak_rss_bytes", high),
+    ])
+    "$row\n"
+}
+
+/// Emit a single, best-effort JSON line to stderr on entry to a major build phase.
+/// Never sample or format unless requested. Keep unavailable counters independent.
+pub fn trace_memory_phase(phase: str) needs { std.os.Libc } {
+    if !env_is_one("BLOOD_MEMORY_TRACE") { return }
+    let row = memory_phase_line(phase, std.os.current_pid().to_u64(), std.rt.monotonic_ns(),
+        std.perf.rss_bytes(), std.perf.peak_rss_bytes())
+    let _ = (try std.os.eprint(row)).ok()
+}
+
 priv fn profile_phase_line(label: str, started: u64, ended: u64) -> str {
     "test-profile $label ns=${profile_since_ns(started, ended)} end_ns=$ended\n"
 }

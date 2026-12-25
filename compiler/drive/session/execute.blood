@@ -866,10 +866,12 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
         }
         program.root = root_pkg
     }
+    blood.drive_core.trace_memory_phase("read")
     let discover_ns = blood.drive_core.advance_span(mut prof, mut phase, .Read)
     if lib.paths.len() != 0 { request.upstream = .Some(lib.key) }
     let capture = query_v2_capture_profiled(mut disk, root, program, mut stats, read_stats, mut prof)
     if opts.script_source is .Some(s) { script_source_apply_default_ns(s, mut capture) }
+    blood.drive_core.trace_memory_phase("open_store")
     let read_ns = blood.drive_core.advance_span(mut prof, mut phase, .OpenStore)
     // A staged-only head without a workspace or `selected-build` seal can only write
     // `selected-build/HEAD` while the checkout still matches it (`before == pin.fence`);
@@ -1139,6 +1141,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
         blood.drive_core.advance_span(mut prof, mut phase, .Render)
         return qv2_host_refused(HostRefusal { text: "`blood load --stage-only` cannot replace an existing head with unchecked changes; run `blood load .` or `blood check` instead" }, fmt, 1u8)
     }
+    blood.drive_core.trace_memory_phase("prepare")
     let import_ns = fallback_ns + blood.drive_core.advance_span(mut prof, mut phase, .Prepare)
     let selected: Vec<V2Root> = []
     // Prepare before choosing roots and runtime helpers: K2 mints their ids.
@@ -1456,6 +1459,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
     // partial edit may still need other files from the same observation.
     decls = []
     capture.delta.ops = []
+    blood.drive_core.trace_memory_phase("query")
     let select_ns = blood.drive_core.advance_span(mut prof, mut phase, .Dispatch)
     let pending = PendingCatalog {}
     let pending_lock: Option<std.os.Fd> = .None
@@ -1544,6 +1548,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
     let engine = cs.result.stats
     let charged_pending = if next is .CheckoutPublish { pending.ns } else { 0 }
     let nested = engine.wave_ns + engine.commit_ns + engine.install_ns + charged_pending
+    blood.drive_core.trace_memory_phase("query_finish")
     let dispatch_ns = blood.drive_core.advance_excluding(mut prof, mut phase, next, nested)
     let saved_stats = (wcap is .Some) || seeded_staged
     if wcap is .Some || cert is .Some || publish_staged {
