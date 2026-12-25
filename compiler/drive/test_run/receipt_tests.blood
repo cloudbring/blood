@@ -1,4 +1,4 @@
-/// What `blood test` prints when tests are refused: a diagnostic that several of them share once.
+/// Test receipts, shared refusal diagnostics and the verification boundary in JSON.
 namespace blood.drive;
 
 priv const RT_NOPE: str = "[check] rejected unbound_name: nope (app.helper) at app.blood:3:5\n --> app.blood:3:5\n  |\n3 |     nope()"
@@ -35,6 +35,8 @@ test "json keeps the whole reason on every refusal" {
     let r = rt_receipt()
     let row = std.json.decode<K2ReceiptRow>(k2_render(r, .Json).text)?
     assert row.refusals == r.refusals && row.refused == 8u64
+    assert row.verification.scope is .None
+    assert row.verification.unverified_entries is .None
 }
 
 test "timed-out batch row keeps trimmed stderr in detail and compact receipt" {
@@ -65,4 +67,49 @@ test "timed-out batch row keeps trimmed stderr in detail and compact receipt" {
     assert k2_render(mr, .Compact).text.contains(once)
     expect_sanitize_receipt(mut mr)
     assert mr.choices[0].observation is .Some(obs) && obs.detail == once
+}
+
+test "test verification scope keeps an invalid entry unverified across execution, replay, listing and refusal" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = std.os.temp_dir(sse_tmp(), "k2-verification")?
+        defer { std.os.remove_all(dir) ?? () }
+        kf_seed_std(dir)?
+        let root = "$dir/app"
+        std.sys.Fs.make_dir_all("$root/src")?
+        std.sys.write_text("$root/package.blood", "Package { name: \"app\", entry: \"app.main\" }\n")?
+        std.sys.write_text("$root/src/main.blood", "namespace app;\ntest \"control\" { assert true }\npub fn main() -> u8 { \"invalid\" }\n")?
+        let disk = blood.drive_core.system_disk()
+        let first = kv_remembered(mut disk, dir, root, TestRequest {})?
+        let warm = kv_remembered(mut disk, dir, root, TestRequest {})?
+        assert first.ok && first.executed == 1 && first.passed == 1
+        assert warm.ok && warm.replayed && warm.cached == 1 && warm.executed == 0
+        for receipt in [first, warm] {
+            let row = std.json.decode<K2ReceiptRow>(k2_render(receipt, .Json).text)?
+            assert row.scope is .Workspace
+            assert row.verification.scope is .TestCones
+            assert !row.verification.whole_package_verified
+            assert !row.verification.entry_link_verified
+            assert row.verification.symbol_coverage == "unknown"
+            assert row.verification.unverified_entries is .Some(entries) && entries == ["app.main"]
+        }
+        let list = TestRequest { list: true }
+        let cold_list = kv_remembered(mut disk, dir, root, list)?
+        let warm_list = kv_remembered(mut disk, dir, root, list)?
+        assert warm_list.replayed && warm_list.listed == 1 && warm_list.executed == 0
+        assert k2_render(cold_list, .Json).text == k2_render(warm_list, .Json).text
+        let listed = std.json.decode<K2ReceiptRow>(k2_render(warm_list, .Json).text)?
+        assert listed.verification.scope is .Listing
+        assert listed.verification.unverified_entries is .Some(entries) && entries == ["app.main"]
+
+        let miss = kv_remembered(mut disk, dir, root, TestRequest { filter: ["absent"] })?
+        let refused = std.json.decode<K2ReceiptRow>(k2_render(miss, .Json).text)?
+        assert refused.exit_code == 2 && refused.refused == 1
+        assert refused.verification.scope is .None
+        assert refused.verification.unverified_entries is .Some(entries) && entries == ["app.main"]
+
+        std.sys.write_text("$root/package.blood", "Package { name: \"app\" }\n")?
+        let library = kv_remembered(mut disk, dir, root, list)?
+        assert library.ok
+        assert k2_receipt_row(library).verification.unverified_entries is .Some(entries) && entries.is_empty()
+    }
 }
