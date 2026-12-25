@@ -636,6 +636,95 @@ test "bench_save_baseline_jsonl creates nested dirs, appends lines, and round-tr
     }
 }
 
+test "bench limits catch a one-byte increase below the default allowance even on a faster run" {
+    let base = bt_base_row("meter.bench_bytes", 128, 1, [2_000_000], 2_000_000.0, .None, 135.0, 0.0, .None, .None)
+    let row = bt_row("meter.bench_bytes", 128, 1, [1_000_000], 1_000_000.0, .None, 136.0, 0.0, .None)
+    let .Some(prev) = bt_prev_one(base) else { assert false; return }
+    let plain = bench_encode_baseline_line(prev)
+    assert !plain.contains("\"limits\"")
+    let default_run = bench_judge_pass([row.clone()], .None, BenchJudgeConfig { prev: .Some(prev) })
+    assert default_run.code == 0 && default_run.notes.is_empty()
+    let caps: Vec<u64> = [135, 136]
+    for cap in caps {
+        let line = plain.replace("\"ck\":", "\"limits\":{\"heap_bytes\":$cap},\"ck\":")
+        let .Ok(baseline) = bench_decode_baseline(line) else { assert false; return }
+        let result = bench_judge_pass([row.clone()], .None, BenchJudgeConfig { prev: .Some(baseline) })
+        assert result.code == (if cap == 136 { 0 } else { 2 })
+        assert result.notes.len() == 1
+        assert result.notes[0].contains("meter.bench_bytes heap_bytes limit=${cap}.0 actual=136.0")
+        assert result.notes[0].contains(if cap == 136 { "status=ok" } else { "status=regression" })
+        assert bench_encode_baseline_line(result.baseline).contains("\"limits\":{\"heap_bytes\":${cap}.0}")
+    }
+}
+
+test "bench limits use the exact name and include fractional copies and zero allocations" {
+    let base = bt_base_row("one.bench_copy", 1, 1, [100], 100.0, .Some(100.0), 0.0, 1.0, .None, .None)
+    base.limits.insert("buffer_copies", 1.0)
+    base.limits.insert("allocs", 0.0)
+    base.limits.insert("insts", 100.0)
+    let cfg = BenchJudgeConfig { prev: bt_prev_one(base) }
+    let row = bt_row("one.bench_copy", 1, 1, [100], 100.0, .Some(100.0), 0.0, 1.0, .None)
+    let other = bt_row("two.bench_copy", 1, 1, [100], 100.0, .Some(101.0), 0.0, 2.0, .None)
+    let ok = bench_judge_pass([other, row.clone()], .None, cfg)
+    assert ok.code == 0 && ok.notes.len() == 3
+    row.buffer_copies_per_iter = 1.125
+    row.allocs_per_iter = 1.0
+    row.instr_per_iter = .Some(101.0)
+    let over = bench_judge_pass([row], .None, cfg)
+    assert over.code == 2 && over.notes.len() == 3
+    for note in over.notes { assert note.contains("status=regression") }
+}
+
+test "bench limits never count missing benchmarks, samples or PMU readings as zero" {
+    let base = bt_base_row("a", 1, 1, [100], 100.0, .None, 0.0, 0.0, .None, .None)
+    base.limits.insert("heap_bytes", 0.0)
+    let row = bt_row("a", 1, 1, [], 0.0, .None, 0.0, 0.0, .None)
+    let cfg = BenchJudgeConfig { prev: bt_prev_one(base) }
+    let missing = bench_judge_pass([], .None, cfg)
+    assert missing.code == 1 && missing.notes[0].contains("actual=unavailable status=missing")
+    assert bench_judge_pass([row.clone()], .None, cfg).code == 1
+    base.limits.insert("insts", 200.0)
+    row.samples = 1
+    row.heap_bytes_per_iter = 1.0
+    let unavailable = bench_judge_pass([row], .None, BenchJudgeConfig { prev: bt_prev_one(base) })
+    assert unavailable.code == 1
+    assert bench_render_verdict_json(unavailable, .None).contains("insts limit=200.0 actual=unavailable status=missing")
+}
+
+test "bench limits reject invalid thresholds, noisy metrics and ambiguous baseline rows" {
+    let base = bt_base_row("a", 1, 1, [100], 100.0, .None, 0.0, 0.0, .None, .None)
+    base.limits.insert("allocs", -1.0)
+    base.limits.insert("median_ns", 100.0)
+    base.limits.insert("peak_rss_bytes", 100.0)
+    let row = bt_row("a", 1, 1, [100], 100.0, .None, 0.0, 0.0, .None)
+    let invalid = bench_judge_pass([row.clone()], .None, BenchJudgeConfig { prev: bt_prev_one(base) })
+    assert invalid.code == 1 && invalid.notes.len() == 3
+    assert invalid.notes[0].contains("invalid_limit")
+    assert invalid.notes[1].contains("unknown_metric") && invalid.notes[2].contains("unknown_metric")
+    base.limits.clear()
+    base.limits.insert("allocs", 0.0)
+    let duplicate = BenchBaseline { head: "", target: "", geomean_vs_twin: .None, rows: [base.clone(), base] }
+    let ambiguous = bench_judge_pass([row], .None, BenchJudgeConfig { prev: .Some(duplicate) })
+    assert ambiguous.code == 1 && ambiguous.notes[0].contains("duplicate_baseline")
+}
+
+test "bench limits preserve default gates and apply only to rerun rows during confirmation" {
+    let base = bt_base_row("a", 1, 1, [2_000_000], 2_000_000.0, .Some(100.0), 100.0, 0.0, .None, .None)
+    base.limits.insert("heap_bytes", 200.0)
+    let other = base.clone()
+    other.name = "b"
+    let cfg = BenchJudgeConfig { prev: .Some(BenchBaseline { head: "", target: "", geomean_vs_twin: .None, rows: [base, other] }) }
+    let row = bt_row("a", 1, 1, [2_500_000], 2_500_000.0, .Some(100.0), 100.0, 0.0, .None)
+    let suspect = bench_judge_pass([row.clone()], .None, cfg, true)
+    assert suspect.code == 0 && suspect.suspects.len() == 1
+    row.heap_bytes_per_iter = 164.0
+    let default_regression = bench_judge_pass([row.clone()], .None, cfg, true)
+    assert default_regression.code == 2 && default_regression.notes[0].contains("status=ok")
+    row.heap_bytes_per_iter = 201.0
+    let retry = bench_judge_pass([row], .None, cfg, true)
+    assert retry.code == 2 && retry.notes[0].contains("status=regression")
+}
+
 test "bench_judge: instruction coverage, deterministic 1-pass convictions, and watch threshold" {
     // 27/29 rule (migrated from judge_tests.blood).
     assert !bench_insts_reported(29u64, 26u64)

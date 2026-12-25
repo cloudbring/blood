@@ -474,6 +474,9 @@ pub struct BenchBaselineRow {
     insts: Option<f64>, cycles: Option<f64>, allocs: f64, heap_bytes: f64,
     buffer_copies: f64, peak_rss_bytes: Option<u64>, twin_ratio: Option<f64>,
     ci_lo: Option<f64> = Option<f64>.None, ci_hi: Option<f64> = Option<f64>.None,
+    /// Inclusive per-iteration maxima carried forward by a successful --compare --save.
+    @std.Json(omit_empty)
+    pub limits: Map<str, f64> = Map.new<str, f64>()
 }
 
 /// Append-safe 1-line JSONL snapshot emitted by `blood bench --save`.
@@ -712,18 +715,59 @@ priv fn bench_geomean_twin(rows: [BenchBaselineRow]) -> Option<f64> {
     if count > 0u64 { Option<f64>.Some { value: (sum_ln / count.to_f64()).exp() } } else { Option<f64>.None }
 }
 
+/// Explicit maxima apply to the current sample independently of the baseline deltas.
+/// No timed iterations means even a reported zero is unavailable.
+priv fn bench_check_limits(row: BenchBaselineRow, samples: u64, mut notes: Vec<str>) -> u8 {
+    let code: u8 = 0
+    for i in 0..row.limits.len() {
+        let metric = row.limits.keys_view()[i]
+        let limit = row.limits.values_view()[i]
+        let label = "bench_limit ${row.name} $metric limit=${std.json.encode<f64>(limit)}"
+        let actual: Option<f64> = match metric {
+            "insts" => row.insts
+            "allocs" => .Some(row.allocs)
+            "heap_bytes" => .Some(row.heap_bytes)
+            "buffer_copies" => .Some(row.buffer_copies)
+            _ => {
+                notes.push("$label status=unknown_metric")
+                code = 1
+                continue
+            }
+        }
+        if limit < 0.0 || !limit.is_finite() {
+            notes.push("$label status=invalid_limit")
+            code = 1
+        } else if actual is .Some(value) && samples > 0 && row.ips > 0 && value.is_finite() && value >= 0.0 && (metric != "insts" || value > 0.0) {
+            let over = value > limit
+            let status = if over { "regression" } else { "ok" }
+            notes.push("$label actual=${std.json.encode<f64>(value)} status=$status")
+            if over && code == 0 { code = BENCH_EXIT_REGRESSION }
+        } else {
+            notes.push("$label actual=unavailable status=missing")
+            code = 1
+        }
+    }
+    code
+}
+
 /// Judge one measured pass against optional golden `--sums`, `--twin` samples, and `--compare` baseline.
 /// Exit codes: `0` ok/watch/lone suspect, `1` integrity/checksum/PMU failure, `2` deterministic regression.
-priv fn bench_judge_pass(rows: Vec<BenchRow>, twin: Option<Map<str, BenchTwinSample>>, cfg: BenchJudgeConfig) -> BenchVerdict {
+priv fn bench_judge_pass(rows: Vec<BenchRow>, twin: Option<Map<str, BenchTwinSample>>, cfg: BenchJudgeConfig, confirmation: bool = false) -> BenchVerdict {
+    let notes: Vec<str> = []
+    let integrity_bad = false
     let prev_map = Map.new<str, BenchBaselineRow>()
     if cfg.prev is .Some(pb) {
-        for i: u64 in 0..pb.rows.len() { prev_map.insert(pb.rows[i].name.clone(), pb.rows[i].clone()) }
+        for prev in pb.rows {
+            if prev_map.get_view(prev.name) is .Some(old) && (!prev.limits.is_empty() || !old.limits.is_empty()) {
+                notes.push("bench_limit ${prev.name} status=duplicate_baseline")
+                integrity_bad = true
+            }
+            prev_map.insert(prev.name.clone(), prev.clone())
+        }
     }
     let has_sums = cfg.sums is Option.Some
     let b_rows: Vec<BenchBaselineRow> = Vec.with_capacity<BenchBaselineRow>(rows.len())
-    let notes: Vec<str> = []
     let suspects: Vec<BenchSuspect> = []
-    let integrity_bad = false
     let regressed = false
     let insts_ok: u64 = 0u64
 
@@ -753,11 +797,15 @@ priv fn bench_judge_pass(rows: Vec<BenchRow>, twin: Option<Map<str, BenchTwinSam
             }
         }
         let cur = bench_row_to_baseline(r, twin_ratio)
-        if prev_map.lookup(rname) is .Some(pm) {
+        if prev_map.remove(rname) is .Some(pm) {
+            cur.limits = pm.limits.clone()
+            let limit_code = bench_check_limits(cur, r.samples, mut notes)
+            if limit_code == 1 { integrity_bad = true }
+            if limit_code == BENCH_EXIT_REGRESSION { regressed = true }
             if cur.ck != pm.ck {
                 if !has_sums { notes.push("CHECKSUM_MISMATCH $rname baseline expected=${pm.ck} got=${cur.ck}"); integrity_bad = true }
             } else {
-                let row_convicted = false
+                let row_convicted = limit_code != 0
                 if cur.insts is .Some(ci) && pm.insts is .Some(pi) && ci > 0.0 && pi > 0.0 {
                     let dp = bench_pct(ci, pi)
                     if dp > BENCH_INST_CONVICT_PCT { notes.push("ALERT: BENCH_REGRESSION $rname ${bench_fmt_pct(dp)} insts"); regressed = true; row_convicted = true }
@@ -797,6 +845,12 @@ priv fn bench_judge_pass(rows: Vec<BenchRow>, twin: Option<Map<str, BenchTwinSam
         b_rows.push(cur)
     }
 
+    // Confirmation passes deliberately run only the wall/RSS suspects.
+    if !confirmation {
+        for missing in prev_map.values_view() {
+            if bench_check_limits(missing, 0, mut notes) != 0 { integrity_bad = true }
+        }
+    }
     if cfg.check_hw_coverage && cfg.hw_available && !bench_insts_reported(rows.len(), insts_ok) {
         notes.push("bench: fail-closed $insts_ok/${rows.len()} rows report insts (27 of 29 required)")
         integrity_bad = true
@@ -1011,8 +1065,8 @@ pub fn bench_judge_linked(linked_bin: str, picks: Vec<BenchPick>, judge: BenchJu
         let rows3 = match bench_run_indices(linked_bin, picks, susp_idx) { .Ok(v) => v, .Err(e) => return e }
         let twin3 = match bench_run_maybe_twin(cfg_eff.twin_bin) { .Ok(v) => v, .Err(e) => return e }
         let cfg_re = BenchJudgeConfig { check_hw_coverage: false, ..cfg_eff.clone() }
-        let p2 = bench_judge_pass(rows2, twin2, cfg_re)
-        let p3 = bench_judge_pass(rows3, twin3, cfg_re)
+        let p2 = bench_judge_pass(rows2, twin2, cfg_re, true)
+        let p3 = bench_judge_pass(rows3, twin3, cfg_re, true)
         bench_finalize_three_passes(p1, p2, p3)
     } else {
         p1
