@@ -41,6 +41,10 @@ In the last `--save` JSONL snapshot, add `"limits":{"heap_bytes":136,"buffer_cop
 - Host `BLOOD_CPU` accepts `native`, `generic` or a Clang CPU name. Defaults are `x86-64-v3` (AVX2) and `apple-m1` on Apple silicon.
 - To check hot-path allocations, warm up, then verify `heap_allocs()` and `buffer_copies()` stay flat (per worker in parallel code).
 
+## Planning compiler memory
+
+`BLOOD_MEMORY_BUDGET_MIB=6144 blood --self-profile-json build` caps even explicit `BLOOD_JOBS` at 3 query, 2 Clang and 6 in-process LLVM workers (2/3/1 GiB each, minimum one). Host and cgroup limits can lower these. See `job_plan` on stderr for the effective budget, source, worker ceilings and compiler RSS before opening the store. Store-backed commands bypass the daemon and refuse a budget unless it is a positive whole MiB count above measured RSS (when available). A single job can exceed the plan. RSS excludes children. Use OS limits to bound the process tree.
+
 ## Budgets and overflow
 
 - `@budget(max_steps: .., max_heap_allocs: .., max_buffer_copies: ..)`: error in `const`, runtime trap (`step_budget_exceeded`, `heap_budget_exceeded`, `buffer_copy_budget_exceeded`) in `fn`. The trap lands on the allocation or copy that broke it. Budgets stop inlining; put them on a private test wrapper.

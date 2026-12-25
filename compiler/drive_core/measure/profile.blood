@@ -297,6 +297,7 @@ pub struct RunProfile {
     wall_ns: u64 = 0
     intervals: Vec<WallInterval> = []
     asks: Option<AskCounts> = Option<AskCounts>.None
+    job_plan: Option<JobPlan> = .None
     query: Option<QueryProfile> = Option<QueryProfile>.None
     emit: Option<EmitProfile> = Option<EmitProfile>.None
     /// Number of `RunProfile.add_emit` breakdown calls folded into `emit`, excluding zero-time
@@ -1312,6 +1313,7 @@ priv fn format_profile_json_with(p: RunProfile, peak_rss: Option<u64>) -> str {
         Option.Some(bytes) => "$bytes"
     }
     let fields: Vec<(str, str)> = [("profile", "1"), ("mode", json_str("on")), ("top_k", "$k"), ("wall_ns", "${p.wall_ns}"), ("stage_ns", "${profile_stage_ns(p)}"), ("unattributed_ns", "${profile_unattributed_ns(p)}"), ("stages", json_list(stages)), ("slowest", json_list(slow)), ("asks", asks), ("peak_rss_bytes", peak)]
+    if p.job_plan is .Some(plan) { fields.push(("job_plan", std.json.encode(plan))) }
     if p.query is .Some(q) {
         fields.push(("query", json_obj([
             ("pool_ns", "${q.pool_ns}"),
@@ -1394,7 +1396,7 @@ priv fn format_profile_json_with(p: RunProfile, peak_rss: Option<u64>) -> str {
 /// `top_k`, `wall_ns`, `stage_ns`, `unattributed_ns`, every stage with a call in pipeline order
 /// (with `rss_delta_bytes` and `rss_peak_bytes` when it sampled RSS),
 /// the slowest items slowest first, `asks`, and `peak_rss_bytes` (`null` when unavailable), then
-/// the optional `query`, `emit`, `alloc` and `slowest_tests` (only when a test was offered).
+/// the optional `job_plan` (explicit memory budget), `query`, `emit`, `alloc` and `slowest_tests` (only when a test was offered).
 /// Times are exact nanoseconds so two runs diff without rounding.
 pub fn format_profile_json(p: RunProfile) -> str {
     if !is_on(p) { return json_obj([("profile", "1"), ("mode", json_str("off"))]) }

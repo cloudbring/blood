@@ -614,6 +614,8 @@ priv fn drive_run_parsed(mut disk: blood.drive_core.Disk, inv: CliInvocation, id
     }
     let preflight: Option<blood.diag.Rendered> = if standalone_profdata {
         .None
+    } else if blood.drive_core.plan_compiler_jobs(mut prof) is .Some(reason) {
+        .Some(cli_usage_refusal(reason, inv.format))
     } else {
         let access: blood.host.CacheAccess = if inv.frozen { .ReadOnly } else { .ReadWrite }
         let opened_db = cli_resolve_invocation_db_leased(mut disk, inv, access, .Require, .EmitStderr)

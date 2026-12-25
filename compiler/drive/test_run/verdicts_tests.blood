@@ -1500,7 +1500,7 @@ test "K2 run and list replay: --frozen reads read-only, writes zero files, and r
         let missing_db = "$dir/missing-db"
         let missing_err = try { let _ = kv_remembered_as(mut disk, missing_db, root, TestRequest {}, true)?; "" } catch {
             HostRefusal { text, .. } => text
-            _ => "other"
+            other => fail other
         }
         assert missing_err == FROZEN_MISSING_HEAD_MESSAGE && missing_err == "--frozen needs an accepted head; run `blood check` first"
         let cold_test_inv = CliInvocation { db: missing_db.clone(), branch: "main", frozen: true, format: .Compact, cmd: .Test { req: TestRequest {} } }
@@ -1563,7 +1563,7 @@ test "K2 run and list replay: --frozen reads read-only, writes zero files, and r
         assert kv_remembered_as(mut disk, db, root, TestRequest {}, false)?.ok
         let sem_err = try { let _ = kv_remembered_as(mut disk, db, root, TestRequest {}, true)?; "" } catch {
             HostRefusal { text, .. } => text
-            _ => "other"
+            other => fail other
         }
         assert sem_err.contains("checkout differs")
 
@@ -1573,12 +1573,12 @@ test "K2 run and list replay: --frozen reads read-only, writes zero files, and r
         assert kv_remembered_as(mut disk, db, root, TestRequest { list: true }, false)?.ok
         let cmt_run_err = try { let _ = kv_remembered_as(mut disk, db, root, TestRequest {}, true)?; "" } catch {
             HostRefusal { text, .. } => text
-            _ => "other"
+            other => fail other
         }
         assert cmt_run_err.contains("checkout differs")
         let cmt_list_err = try { let _ = kv_remembered_as(mut disk, db, root, TestRequest { list: true }, true)?; "" } catch {
             HostRefusal { text, .. } => text
-            _ => "other"
+            other => fail other
         }
         assert cmt_list_err.contains("checkout differs")
     }
@@ -2644,13 +2644,14 @@ test "K2 native rows: empty rows skip fingerprinting, recording, and replay walk
         assert !k2_native_row_is_empty(K2NativeRow { ld_flags: ["-pthread"] })
 
         let off_v = K2Verdicts.Off
-        let (off_p, off_r) = k2_verdicts_fingerprint_native(mut off_v, true, K2NativeRow {})
-        assert off_p is .None && off_r is .None
+        let (off_p, off_r) = k2_verdicts_fingerprint_native_detail(mut off_v, true, K2NativeRow {})
+        assert off_p is .Skip { why: .UnresolvedInputs } && off_r is .None
 
         let vdir = "$dir/verdicts"
         let on_v = k2_verdicts_open(vdir.clone(), "", .ReadWrite, nz, nz)
-        let (on_p, on_r) = k2_verdicts_fingerprint_native(mut on_v, true, K2NativeRow { print: nz })
-        assert on_p == .Some(blood.zero_hash()) && on_r is .None
+        let (on_p, on_r) = k2_verdicts_fingerprint_native_detail(mut on_v, true, K2NativeRow { print: nz })
+        let .Ok { hash } = on_p else { assert false; return }
+        assert hash == blood.zero_hash() && on_r is .None
         assert !(std.sys.Fs.exists("$vdir/native-memo") ?? true)
 
         // Flags/libs-only row with no source files or search dirs still skips memo I/O and hashes cleanly.

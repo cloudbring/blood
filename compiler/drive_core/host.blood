@@ -200,8 +200,7 @@ pub fn exit_code(status: std.sys.Exit) -> u32 {
 pub const CALLS_ENV: str = "BLOOD_CALLS"
 pub const CALLS_OFF: str = "off"
 
-/// std.sys.Env is read-only. Keep the process-wide writes used for child inheritance
-/// behind host_setenv, with the platform-specific entry points private to the driver.
+/// Process environment operations for daemon cleanup and test fixtures.
 priv extern service DriveEnvSys {
     @target(os: "linux", os: "macos", os: "wasm")
     fn setenv(name: str, value: str, overwrite: i32) -> i32 fails { std.os.Errno } = "setenv";
@@ -209,17 +208,6 @@ priv extern service DriveEnvSys {
     fn unsetenv(name: str) -> i32 fails { std.os.Errno } = "unsetenv";
     @target(os: "windows")
     fn putenv_s(name: str, value: str) -> i32 = "_putenv_s";
-}
-
-/// Sets environment variable `name` to `value` in the compiler driver process for child test and
-/// tool processes it spawns. Ignores invalid names or embedded NUL bytes.
-pub fn host_setenv(name: str, value: str) needs { std.os.Libc } {
-    if name.len() == 0 || name.contains("=") || name.contains("\0") || value.contains("\0") { return }
-    if std.os.target() is .Windows {
-        provide { DriveEnvSys } { let _ = DriveEnvSys.putenv_s(name, value) }
-    } else {
-        provide { DriveEnvSys } { let _ = (try DriveEnvSys.setenv(name, value, 1)).ok() }
-    }
 }
 
 /// Removes environment variable `name` from the compiler driver process (distinct from setting
@@ -287,11 +275,6 @@ pub fn host_exec_replace(path: str, args: Vec<str>, env: std.sys.EnvMap) -> u8 n
             }
         }
     }
-}
-
-/// Sets `BLOOD_<suffix>` to `value` (`""` clears it).
-pub fn host_set_knob(suffix: str, value: str) needs { std.os.Libc } {
-    host_setenv(std.text.concat("BLOOD_", suffix), value)
 }
 
 priv const GIB_BYTES: u64 = 1073741824u64
@@ -433,34 +416,98 @@ pub fn ram_aware_jobs_default(cores: u64, ram_gib: Option<u64>, gib_per_worker: 
     if c < by_ram { c } else { by_ram }
 }
 
-/// Resolve LLVM worker count: honors explicit `BLOOD_JOBS=N`, else `min(cores, max(1, ram_gib / 3))`
-/// (falling back to `cores` when host RAM is unknown).
-pub fn llvm_jobs_for(explicit: Option<u64>, cores: u64, ram_gib: Option<u64>) -> u64 {
-    if explicit is Option.Some(n) && n > 0u64 { return n }
-    ram_aware_jobs_default(cores, ram_gib, 3u64)
+priv const MEMORY_BUDGET_ENV: str = "BLOOD_MEMORY_BUDGET_MIB"
+priv const QUERY_GIB_PER_WORKER: u64 = 2
+pub const CLANG_GIB_PER_WORKER: u64 = 3
+pub const LIBLLVM_GIB_PER_WORKER: u64 = 1
+
+/// Compiler worker ceilings before work, carrier and jobserver limits. The RAM estimates
+/// size parallelism only. They cannot predict the footprint of a single compilation.
+@derive(std.Json)
+pub struct JobPlan {
+    pub requested_mib: u64
+    pub effective_mib: u64
+    pub source: str
+    pub preflight_rss_bytes: Option<u64>
+    pub query_workers: u64
+    pub clang_workers: u64
+    pub libllvm_workers: u64
 }
 
-/// Resolve query/ingest worker count: honors explicit `BLOOD_JOBS=N`, else
-/// `min(cores, max(1, ram_gib / 2))` (falling back to `cores` when host RAM is unknown).
-pub fn query_jobs_for(explicit: Option<u64>, cores: u64, ram_gib: Option<u64>) -> u64 {
-    if explicit is Option.Some(n) && n > 0u64 { return n }
-    ram_aware_jobs_default(cores, ram_gib, 2u64)
+/// Keep the host/cgroup ceiling even for explicit jobs when a user budget is present.
+/// Compare before converting whole GiB to MiB so large inputs cannot overflow.
+priv fn effective_budget_mib(requested: u64, ram_gib: Option<u64>) -> u64 {
+    if ram_gib is .Some(gib) && gib <= requested / 1024 { return gib * 1024 }
+    requested
 }
 
-/// Active LLVM worker count for this host (`BLOOD_JOBS`, else
-/// RAM-aware default `min(cores, max(1, ram_gib / 3))`).
+priv fn compiler_jobs_for(explicit: Option<u64>, cores: u64, ram_gib: Option<u64>, gib_per_worker: u64, budget_mib: Option<u64>) -> u64 {
+    if budget_mib is .Some(mib) {
+        let width = if explicit is .Some(n) && n > 0 { n } else { cores }
+        return ram_aware_jobs_default(width, .Some(effective_budget_mib(mib, ram_gib) / 1024), gib_per_worker)
+    }
+    if explicit is .Some(n) && n > 0 { return n }
+    ram_aware_jobs_default(cores, ram_gib, gib_per_worker)
+}
+
+priv fn llvm_jobs_for(explicit: Option<u64>, cores: u64, ram_gib: Option<u64>, budget_mib: Option<u64> = .None) -> u64 {
+    compiler_jobs_for(explicit, cores, ram_gib, CLANG_GIB_PER_WORKER, budget_mib)
+}
+
+priv fn query_jobs_for(explicit: Option<u64>, cores: u64, ram_gib: Option<u64>, budget_mib: Option<u64> = .None) -> u64 {
+    compiler_jobs_for(explicit, cores, ram_gib, QUERY_GIB_PER_WORKER, budget_mib)
+}
+
+priv fn job_plan_for(explicit: Option<u64>, cores: u64, ram_gib: Option<u64>, requested: u64, rss_bytes: Option<u64>) -> JobPlan {
+    let mib = effective_budget_mib(requested, ram_gib)
+    JobPlan {
+        requested_mib: requested, effective_mib: mib,
+        source: if mib < requested { "host" } else { MEMORY_BUDGET_ENV.clone() },
+        preflight_rss_bytes: rss_bytes,
+        query_workers: query_jobs_for(explicit, cores, ram_gib, .Some(requested)),
+        clang_workers: llvm_jobs_for(explicit, cores, ram_gib, .Some(requested)),
+        libllvm_workers: compiler_jobs_for(explicit, cores, ram_gib, LIBLLVM_GIB_PER_WORKER, .Some(requested)),
+    }
+}
+
+/// Check measured compiler RSS before opening the store. A rounded host estimate of zero
+/// (e.g. a sub-GiB cgroup) cannot establish that the process exceeds the user's budget.
+priv fn job_plan_refusal(plan: JobPlan) -> Option<str> {
+    if plan.preflight_rss_bytes is .Some(bytes) && bytes / 1048576 >= plan.requested_mib {
+        return .Some("compiler RSS is already $bytes bytes before opening the store. Raise $MEMORY_BUDGET_ENV above ${plan.requested_mib} MiB or unset it")
+    }
+    .None
+}
+
+/// Validate an opt-in planning budget and attach the preflight snapshot to the profile.
+pub fn plan_compiler_jobs(mut prof: RunProfile) -> Option<str> needs { std.os.Libc } {
+    let raw = env_text(MEMORY_BUDGET_ENV).trim()
+    if raw == "" { return .None }
+    let .Some(mib) = parse_jobs_override(raw) else {
+        return .Some("$MEMORY_BUDGET_ENV must be a positive whole number of MiB")
+    }
+    let plan = job_plan_for(env_jobs(), std.os.cpu_count(), host_ram_gib(), mib, std.perf.rss_bytes())
+    let refusal = job_plan_refusal(plan)
+    prof.job_plan = .Some(move plan)
+    refusal
+}
+
+/// Job ceiling for a compiler phase. Keep explicit jobs independent of host probes by default.
+pub fn compiler_jobs(gib_per_worker: u64) -> u64 needs { std.os.Libc } {
+    let explicit = env_jobs()
+    let budget = parse_jobs_override(env_text(MEMORY_BUDGET_ENV))
+    if explicit is .Some(n) && budget is .None { return n }
+    compiler_jobs_for(explicit, std.os.cpu_count(), host_ram_gib(), gib_per_worker, budget)
+}
+
+/// Active Clang and link worker ceiling, at three GiB per worker.
 pub fn llvm_jobs() -> u64 needs { std.os.Libc } {
-    let ov = env_jobs()
-    if ov is Option.Some(n) { return n }
-    llvm_jobs_for(Option<u64>.None, std.os.cpu_count(), host_ram_gib())
+    compiler_jobs(CLANG_GIB_PER_WORKER)
 }
 
-/// Active query/ingest worker count for this host (`BLOOD_JOBS`,
-/// else RAM-aware default `min(cores, max(1, ram_gib / 2))`).
+/// Active query and ingest worker ceiling, at two GiB per worker.
 pub fn query_jobs() -> u64 needs { std.os.Libc } {
-    let ov = env_jobs()
-    if ov is Option.Some(n) { return n }
-    query_jobs_for(Option<u64>.None, std.os.cpu_count(), host_ram_gib())
+    compiler_jobs(QUERY_GIB_PER_WORKER)
 }
 
 /// Effective UID for publish locks and the jobserver to separate users sharing a temp directory
