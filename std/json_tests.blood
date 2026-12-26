@@ -935,6 +935,23 @@ test "put_str, find_escape, push_str, and SpareWriter match RFC 8259 and saturat
     for s in ["", "abc", "1234567890", "1234567890\n", "a\u{000b}b", "\u{0000}\u{0008}\u{0009}\n\u{000c}\r\u{001f}\"\\\x7f", rep("x", 80), "${rep("a", 70)}\n\u{0001}\"\\${rep("b", 40)}"] { assert_spare_roundtrip(s) }
 }
 
+test "short JSON strings check both overlapping words for escapes" {
+    for n in 4u64..=7 {
+        for pos in 0..n {
+            for byte in PROBE_BYTES {
+                let raw = run_with(n, 'a', 26, pos, byte)
+                let want = quoted_ref(raw.view_of())?
+                let s = raw.to_str()?
+                assert std.json.str_encoded_len(s) == want.len()
+                assert std.json.encode(s) == want
+                let out = std.bytes.Bytes.new()
+                std.json.push_str(mut out, s)
+                assert out.to_str()? == want
+            }
+        }
+    }
+}
+
 test "random strings match bytewise encoding and decode round-trip" (seed: u64) {
     let t = std.tape.fresh(seed)
     for _ in 0..120 {
