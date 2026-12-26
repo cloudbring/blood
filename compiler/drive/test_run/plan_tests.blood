@@ -1206,6 +1206,30 @@ fn kp_accept(delta: blood.ingest.IngestDelta) -> blood.store_v2.Session needs { 
     blood.store_v2.recover_tip("/store")?
 }
 
+test "K2 roots match names across catalog orders and refuse missing or duplicate declarations" {
+    provide { std.os.Libc, std.sim.SimDisk } {
+        provide { std.sys.SimFs, std.sys.Process.Test } {
+            let d = kp_program([("src/app.blood", "namespace app; fn a() {} fn b() {}")])
+            let _ = kp_accept(d)?
+            let pin = kp_prepare(d)?
+            let entries = pin.owner.admit_catalog()?
+            assert entries.len() == 2
+            let roots = k2_roots_with(mut pin.owner, entries.view_of(), pin.decls, .Default)?
+            assert roots[0].id == entries[0].id && roots[1].id == entries[1].id
+            pin.decls.reverse()
+            let reversed = k2_roots_with(mut pin.owner, entries.view_of(), pin.decls, .Default)?
+            assert reversed[0].id == entries[1].id && reversed[1].id == entries[0].id
+            assert (try k2_roots_with(mut pin.owner, entries.view_of(), [pin.decls[0].clone()], .Default)) is .Err
+            assert (try k2_roots_with(mut pin.owner, entries.view_of()[0..1], pin.decls, .Default)) is .Err
+            pin.decls.reverse()
+            let first = entries[0].name.clone()
+            entries[1].name = first.clone()
+            pin.decls[1].name = first
+            assert (try k2_roots_with(mut pin.owner, entries.view_of(), pin.decls, .Default)) is .Err
+        }
+    }
+}
+
 fn kp_equality(op: str) -> blood.ingest.IngestDelta {
     kp_program([
         ("std/eq.blood", "namespace std; pub trait Eq { fn eq(a: Self, b: Self) -> bool }"),
