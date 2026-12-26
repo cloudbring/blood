@@ -62,11 +62,9 @@ priv fn mountinfo_resolve(table: str, phys_path: str) -> Option<(str, str)> {
     let best: Option<(str, str, str)> = .None
     while pos < len {
         let start = pos
-        while pos < len && table.byte(pos) != '\n' {
-            pos += 1
-        }
+        pos = std.text.find_byte_in(table, start, len, '\n')
         let line = table[start..pos]
-        if pos < len && table.byte(pos) == '\n' { pos += 1 }
+        if pos < len { pos += 1 }
         if line.len() == 0 { continue }
         let fp: u64 = 0
         let .Some(_) = mountinfo_next_field(line, mut fp) else { continue }
