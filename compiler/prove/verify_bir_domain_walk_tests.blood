@@ -4058,3 +4058,38 @@ test "loop header CSR helpers fail closed on boundary offsets and non-dominated 
     assert !vb_postdom_head(cfg_no_edges, dom_only, 1, 2, 1, mut Vec.filled(nb, false))
     assert vb_slot_written_from(types, f, cfg_no_edges, dom_only, 1, 1, 1, mut Vec.filled(nb, false))
 }
+
+test "tail join records undo only for an enclosing mark" {
+    let types = vdw_types()
+    let f = vdw_fn([vdw_slot(0, 1)], [1, 3, 0], [
+        vdw_blk(0, [vdw_inst(compiler.BirOp.LoadPlace { dst: 0, place: vdw_place(0) })],
+            compiler.BirTerminator.Branch { cond: 0, then_bb: 1, else_bb: 2, weights: .None }),
+        vdw_blk(1, [], compiler.BirTerminator.Jump { target: 3 }),
+        vdw_blk(2, [], compiler.BirTerminator.Jump { target: 3 }),
+        vdw_blk(3, [vdw_u64(1, 42), vdw_unit(2)], compiler.BirTerminator.Return { value: 2, origin: .None }),
+    ])
+    let raw = build_bir_cfg_raw(f, true)?
+    let (pred_off, pred_from, idom, rank, kid_off, kid_to, tin, tout, reachable) = cfg_build_dom(f.blocks.len(), raw.succ_off, raw.succ_to)
+    let cfg = BirCfg { pred_off, pred_from, idom, rank, kid_off, kid_to, tin, tout, reachable, ..raw }
+    let caps = vb_cap_map(types, f)
+    let wi = vb_build_write_info(types, f, caps, true)
+    for nested in [false, true] {
+        let st = BirWalkState {
+            pool: bir_pool_new(), pred_envs: [], pred_uses: [], pending_join: [],
+            dom_ne: Vec.filled(4, 0u64), dom_eu: Vec.filled(4, 0u64),
+            dom_nsr: Vec.filled(4, 0u64), dom_valid: Vec.filled(4, false),
+            block_guard: [], dead_block: [], infeasible_block: [],
+        }
+        let env = vbx_env(3, 1)
+        vb_fresh_slot(types, f, mut st.pool, mut env, 0)
+        let mark: Option<BirMark> = if nested { Option.Some(vb_mark(mut env)) } else { Option.None }
+        vb_walk_block(types, f, cfg, caps, wi, Mode.Check, .None, 0, mut env, mut st)?
+        assert env.tracking == nested && env.facts.tracking == nested
+        assert env.reg_val[1] is .Some
+        if mark is .Some(m) {
+            vb_rewind(mut env, m)
+            assert env.reg_val[1] is .None
+        }
+        assert vdw_trails_empty(env)
+    }
+}

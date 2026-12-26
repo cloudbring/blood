@@ -406,7 +406,7 @@ test "vb_transfer_inst_fast and vb_build_write_info agree on writes, exposure, a
     vbx_step_parity(types, slots, regs, [vt_inst(compiler.BirOp.AtomicAddr { dst: 0, place: vt_place_of(2) })], 0, [2], true, true, true)
     let own_drop = compiler.BirInst { op: compiler.BirOp.StorePlace { place: vbx_idx(1, 0, 2), src: 1 }, ownership: Option.Some(compiler.OwnershipOp.Drop { access: compiler.BirMem.Through { at: vt_place_of(0), loan: 0, path: [compiler.BirProj.Deref { elem_ty: 3, mutable: true }] }, flag: Option.None, reuse: Option.None }), origin: Option.None, body_start: 0, body_len: 0 }
     vbx_step_parity(types, slots, regs, [own_drop], 0, [0], true, true, true)
-    // Opaque read-only call clears exposed scalars (incl. bool), freshens exposed non-scalars, keeps epoch.
+    // Opaque read-only call clears exposed scalars (incl. bool), defers fresh aggregate identities, keeps epoch.
     let exp_f = vt_fn([vt_slot(0, 3), vt_slot(1, 6), vt_slot(2, 3)], [3, 4, 14, 0], [vt_blk(0, [
         vt_inst(compiler.BirOp.MakeStackFn { dst: 2, code: 1, captures: [compiler.BirCallArg.ByPlace { place: vt_place_of(0), convention: compiler.ParamConvention.Inout }] }),
         vt_inst(compiler.BirOp.BufSlice { dst: 1, elem_ty: 2, place: vt_place_of(1), start: 0, end: 0, writable: true, bounds: compiler.Bounds.Checked }),
@@ -419,7 +419,12 @@ test "vb_transfer_inst_fast and vb_build_write_info agree on writes, exposure, a
     let c_t = BoolArena.push(mut ep.bools, BoolNode.Const { value: true }); ee.slot_bool[0] = Option.Some(c_t)
     let pre1 = ee.slot_val[1]; let pre2 = ee.slot_val[2]; let wbuf: Vec<u32> = []
     vb_transfer_inst_fast(types, exp_f, ecaps, ewi.scalar_slots, ewi.exposed_slots, mut wbuf, mut ep, mut ee, exp_f.blocks[0].insts[2])
-    assert ee.slot_val[0] is Option.None && ee.slot_bool[0] is Option.None && ee.slot_val[1] is Option.Some { .. }
+    assert ee.slot_val[0] is Option.None && ee.slot_bool[0] is Option.None && ee.slot_val[1] is Option.None
+    vb_require_slot(types, exp_f, mut ep, mut ee, 1)
+    let fresh = ee.slot_val[1]
+    assert fresh is Option.Some { .. }
+    vb_require_slot(types, exp_f, mut ep, mut ee, 1)
+    assert vbx_eq_opt_aff(ee.slot_val[1], fresh)
     assert !vbx_eq_opt_aff(ee.slot_val[1], pre1) && vbx_eq_opt_aff(ee.slot_val[2], pre2) && ee.field_epoch == 0
     // Same-root `OwnershipOp.Fill` trailer does not clobber `StorePlace`'s stored value.
     let k42 = vb_const_u64(mut ep, mut ee, 42); vb_set_reg(mut ee, 0, vbx_aff(k42, 0))
@@ -4551,6 +4556,8 @@ test "raw-alias hazard matrix, cross-call lent local, ParamBorrow/ParamInout, an
     let r_old = vb_mint(mut p_ti, mut e_ti, Option.None)
     vb_set_slot_val(mut e_ti, 0, Option.Some(vbx_aff(r_old, 0)))
     vb_transfer_inst(types, f_ti, vb_cap_map(types, f_ti), mut p_ti, mut e_ti, f_ti.blocks[0].insts[0])
+    assert e_ti.slot_val[0] is Option.None
+    vb_require_slot(types, f_ti, mut p_ti, mut e_ti, 0)
     assert e_ti.slot_val[0] is Option.Some(a_new) && a_new.root != r_old
 
     // 9. `vb_ty_is_dyn_seq_deep`, `vb_dst_len_root` OOB, non-minting `vb_dst_len_root_get`, and
@@ -6184,4 +6191,28 @@ test "PredSnap mismatched w_join, base_ne, and sparse length fail closed" {
     let p_sr: Vec<Option<PredSnap>> = [.None, ok_sp_sr]
     vb_join_preds(types, f, mut pool, cfg, no_g, 0, 3, [1], p_sr, 2, wmark, false, mut j_env)
     assert j_env.facts.sub_rels.len() == 1
+}
+
+test "opaque calls bound aggregate proof roots and undo by uses" {
+    let types = vbx_types()
+    let n: u64 = 64
+    let slots = [vt_slot(i.to_u32(), 6) for i in 0..n]
+    let exposed = [i.to_u32() for i in 0..n]
+    let call = vt_inst(compiler.BirOp.Call { dst: 1, callee: 9, args: [compiler.BirCallArg.ByValue { reg: 0, convention: compiler.ParamConvention.Read }] })
+    let f = vt_fn(slots, [3, 0], [vt_blk(0, [call], compiler.BirTerminator.Return { value: 1, origin: .None })])
+    let caps = vb_cap_map(types, f)
+    let pool = bir_pool_new()
+    let env = vbx_env(2, n)
+    let writes: Vec<u32> = []
+    for s in exposed { vb_fresh_slot(types, f, mut pool, mut env, s) }
+    let original = env.slot_val.clone()
+    let mark = vb_mark(mut env)
+    for _ in 0..128u64 {
+        vb_transfer_inst_fast(types, f, caps, [], exposed, mut writes, mut pool, mut env, f.blocks[0].insts[0])
+    }
+    // One return register per call. Untouched slots must not create roots per call.
+    assert pool.base_ranges.len() <= n + 128
+    assert env.sv_undo.len() == n
+    vb_rewind(mut env, mark)
+    for i in 0..n { assert vbx_eq_opt_aff(env.slot_val[i], original[i]) }
 }
