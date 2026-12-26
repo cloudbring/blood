@@ -112,10 +112,26 @@ priv fn qv2_label_hits_segments(label: str, heads: Set<str>, inner: Set<str>) ->
     false
 }
 
-/// Whether names born in added or edited files leave every unedited file binding as it did. Every
-/// declaration first claims its complete display name as a cold stage does
+/// Check for shadowing before building the declaration table. An unedited file in the
+/// same namespace can already force a full stage. Every surviving candidate still
+/// claims its complete display name as a cold stage does
 /// (`claim_declaration`): a test title or an impl marker reserves its joined spelling, so
-/// `test "a.b"` in `p` and `fn b` in `p.a` collide before a label is read as free text.
+/// `test "a.b"` in `p` and `fn b` in `p.a` still collide.
+priv fn qv2_born_fresh(
+    decls: Vec<V2Decl>, born: Vec<V2Decl>, pkgs: Vec<blood.PkgMeta>, edited: Set<str> = Set.new(),
+) -> bool {
+    if born.len() != 0 && !qv2_born_preserves_lookups(decls, born, edited) { return false }
+    let claims = blood.ingest.Declarations {}
+    for d in decls {
+        if blood.ingest.claim_declaration(mut claims, blood.ingest.pkg_id_of_path(pkgs, d.path), d.path, d.store_name, .None) is .Some { return false }
+    }
+    for b in born {
+        if blood.ingest.claim_declaration(mut claims, blood.ingest.pkg_id_of_path(pkgs, b.path), b.path, b.store_name, .None) is .Some { return false }
+    }
+    true
+}
+
+/// Whether names born in added or edited files leave every unedited file binding as it did.
 /// A lookup returns at its first hit: locals, then each cut of the written path from longest
 /// to shortest, trying the lexical namespace, the item's binding namespace, the absolute
 /// spelling, a prelude entry and a companion namespace in turn. A born `f1.….fk` (namespace
@@ -128,17 +144,7 @@ priv fn qv2_label_hits_segments(label: str, heads: Set<str>, inner: Set<str>) ->
 /// text and an impl has no callable name). A born name binds in its own namespace block, may
 /// not be an implicit, quote or prelude target, may not live in a builtin dot namespace or
 /// under a companion spelling, and may not name another born name's namespace.
-priv fn qv2_born_fresh(
-    decls: Vec<V2Decl>, born: Vec<V2Decl>, pkgs: Vec<blood.PkgMeta>, edited: Set<str> = Set.new(),
-) -> bool {
-    let claims = blood.ingest.Declarations {}
-    for d in decls {
-        if blood.ingest.claim_declaration(mut claims, blood.ingest.pkg_id_of_path(pkgs, d.path), d.path, d.store_name, .None) is .Some { return false }
-    }
-    for b in born {
-        if blood.ingest.claim_declaration(mut claims, blood.ingest.pkg_id_of_path(pkgs, b.path), b.path, b.store_name, .None) is .Some { return false }
-    }
-    if born.len() == 0u64 { return true }
+priv fn qv2_born_preserves_lookups(decls: Vec<V2Decl>, born: Vec<V2Decl>, edited: Set<str>) -> bool {
     let prelude = blood.resolve.std_prelude()
     let reserved = Set.new<str>()
     for name in prelude.values_view() { let _ = reserved.insert(name.clone()) }
