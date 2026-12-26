@@ -1250,7 +1250,8 @@ test "render hint: top 4 recurring diagnostics emit concrete actionable hints" {
         ],
     }
     let ve_lh = diag_hint_pres(ve_local, Option.Some { value: ve_loc_pres })
-    assert ve_lh.contains("`view_s` holds a view of local `tmp`") && ve_lh.contains("cannot escape via `from`") && ve_lh.contains(".clone()")
+    assert ve_lh.contains("`view_s` holds a view of local `tmp`") && ve_lh.contains("cannot escape via `from`")
+    assert ve_lh.contains("`.clone()` on the borrowed value before passing")
 
     // ViewEscapes declared-breach names the concrete parameter from `pres`.
     let breach_pres = blood.Presentation { name: "app.pick", docs: "", locals: ["a", "b"], slots: [] }
