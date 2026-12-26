@@ -570,6 +570,15 @@ priv fn vb_is_single_pred(cfg: BirCfg, child: u64, p: u64) -> bool {
     cfg.pred_off.get(child + 1).to_u64() == p0 + 1 && cfg.pred_from.get(p0).to_u64() == p
 }
 
+/// Restore an unknown aggregate before either checking or transferring its first
+/// use. Scalar reloads keep their existing LoadPlace vs TakeSlot distinction.
+priv fn vb_require_slot(types: Vec<compiler.BirTypeNode>, f: compiler.BirFunction, mut pool: BirPool, mut env: BirEnv, slot: u32) {
+    let i = slot.to_u64()
+    if i < env.slot_val.len() && env.slot_val[i] is .None && !vb_scalar_slot(types, f, i) {
+        vb_fresh_slot(types, f, mut pool, mut env, slot)
+    }
+}
+
 priv fn vb_walk_block(types: Vec<compiler.BirTypeNode>, f: compiler.BirFunction, cfg: BirCfg, caps: VbCapMap, wi: VbWriteInfo, mode: Mode, parent: Option<u64>, at: u64, mut env: BirEnv, mut st: BirWalkState) fails { ProofInvalid } {
     vb_finish_join(cfg, at, mut st)
     vb_sync_ranges(st.pool, mut env)
@@ -594,6 +603,15 @@ priv fn vb_walk_block(types: Vec<compiler.BirTypeNode>, f: compiler.BirFunction,
     let block = f.blocks[at]
     for ii: u64 in 0..block.insts.len() {
         let inst = block.insts[ii]
+        if wi.exposed_slots.len() > 0 {
+            compiler.for_each_op_place(inst.op, |place, _| {
+                vb_require_slot(types, f, mut st.pool, mut env, place.root)
+            })
+            let _ = compiler.any_op_bare_slot(inst.op, |slot| {
+                vb_require_slot(types, f, mut st.pool, mut env, slot)
+                false
+            })
+        }
         let skip_cb = vb_is_swap_precheck(block.insts, ii)
         match vb_check_or_upgrade(types, f, mut st.pool, mut env, mode, inst, at.to_u32(), ii.to_u32())? {
             Option.Some { value: next } => {
@@ -749,7 +767,8 @@ priv fn vb_walk_block(types: Vec<compiler.BirTypeNode>, f: compiler.BirFunction,
     let ordered = sort_rpo(joined, cfg.rank)
     let nd = direct.len(); let no = ordered.len()
     if no > 0 && at < st.dom_valid.len() {
-        env.tracking = true; env.facts.tracking = true
+        // Non-tail arms own a mark. Latching tracking here would make their
+        // rewinds restore it even when no enclosing arm can consume the trail.
         st.dom_ne[at] = env.facts.edges.len()
         st.dom_eu[at] = env.facts.edge_undo.len()
         st.dom_nsr[at] = env.facts.sub_rels.len()
@@ -760,7 +779,10 @@ priv fn vb_walk_block(types: Vec<compiler.BirTypeNode>, f: compiler.BirFunction,
         else { let m = vb_mark(mut env); vb_walk_block(types, f, cfg, caps, wi, mode, Option.Some { value: at }, direct[di], mut env, mut st)?; vb_rewind(mut env, m) }
     }
     for oi: u64 in 0..no {
-        if oi + 1 == no { vb_walk_joined(types, f, cfg, caps, wi, mode, at, ordered[oi], mut env, mut st)? }
+        if oi + 1 == no {
+            if at < st.dom_valid.len() { st.dom_valid[at] = false }
+            vb_walk_joined(types, f, cfg, caps, wi, mode, at, ordered[oi], mut env, mut st)?
+        }
         else { let m = vb_mark(mut env); vb_walk_joined(types, f, cfg, caps, wi, mode, at, ordered[oi], mut env, mut st)?; vb_rewind(mut env, m) }
     }
 }

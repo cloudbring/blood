@@ -426,6 +426,14 @@ priv fn vb_widen_dst_len_u64(types: Vec<compiler.BirTypeNode>, f: compiler.BirFu
     }
 }
 
+/// An opaque write kills the old identity immediately. Repeated kills before the
+/// next use need neither new roots in the shared pool nor entries in the undo log.
+@inline priv fn vb_forget_slot(mut env: BirEnv, slot: u32) {
+    let i = slot.to_u64()
+    if i < env.slot_val.len() && env.slot_val[i] is .Some { vb_set_slot_val(mut env, slot, .None) }
+    if i < env.slot_bool.len() && env.slot_bool[i] is .Some { vb_set_slot_bool(mut env, slot, .None) }
+}
+
 @inline priv fn vb_load_slot_to_reg(types: Vec<compiler.BirTypeNode>, f: compiler.BirFunction, mut pool: BirPool, mut env: BirEnv, dst: u32, slot: u32, cache: bool) {
     let su = slot.to_u64()
     match env.slot_val[su] {
@@ -924,13 +932,11 @@ priv fn vb_transfer_inst_fast(types: Vec<compiler.BirTypeNode>, f: compiler.BirF
         if inst.op is compiler.BirOp.AtomicAddr { place, .. } { vb_fresh_slot(types, f, mut pool, mut env, place.root) }
         for s in scalar_slots {
             if keep is Option.Some(ks) && ks == s { continue }
-            let si = s.to_u64()
-            if si < env.slot_val.len() && env.slot_val[si] is Option.Some { vb_set_slot_val(mut env, s, Option.None) }
-            if si < env.slot_bool.len() && env.slot_bool[si] is Option.Some { vb_set_slot_bool(mut env, s, Option.None) }
+            vb_forget_slot(mut env, s)
         }
         for s in exposed_slots {
             if keep is Option.Some(ks) && ks == s { continue }
-            vb_fresh_slot(types, f, mut pool, mut env, s)
+            vb_forget_slot(mut env, s)
         }
         // A call whose every place argument is read-only, over values that cannot reach interior
         // memory, cannot rewrite any field it was not handed mutably, so field reads stay the same
