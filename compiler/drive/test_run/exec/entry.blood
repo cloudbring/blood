@@ -1031,7 +1031,6 @@ priv fn k2_test_checkout_once(
         store_env,
     })
     let limits = blood.runner.TimeoutConfig.from_env()
-    let verdicts = k2_verdicts_for(inv, req, identity, k2_run_library(lib), target, policy, direct)
     let lazy_sites = match move lazy_seed {
         .Some((pol, cat_key, files)) => if decls.len() != 0 {
             qv2_lazy_sites_seeded(
@@ -1041,6 +1040,17 @@ priv fn k2_test_checkout_once(
         } else { Qv2LazySites {} }
         .None => Qv2LazySites {}
     }
+    // An empty plan has no per-test verdicts to read, record or revoke. Keep
+    // normal dispatch so selection refusals and timeout checks still run.
+    let verdicts: K2Verdicts = if selection.plan.picks.len() == 0 {
+        .Off
+    } else {
+        if k2_verdict_request(req) {
+            let _ = blood.drive_core.advance_span(mut prof, mut phase, .ReceiptRead)
+        }
+        k2_verdicts_for(inv, req, identity, k2_run_library(lib), target, policy, direct)
+    }
+    let _ = blood.drive_core.advance_span(mut prof, mut phase, .Dispatch)
     let h = K2TestHost {
         db: inv.db.clone(), root: root.clone(), dir: dir.clone(), target, direct,
         identity: identity.clone(), policy, limits, sites, lazy_sites,
@@ -1048,7 +1058,6 @@ priv fn k2_test_checkout_once(
         workers: run_workers, mode: run_mode, frozen: inv.frozen, verdicts, partial, system_fs, failed_replays: run_replays,
         branch: inv.branch.clone(), witness_mode: test_witness_build_mode(req), held_lock_ids: lock_scope.held_lock_ids.clone()
     }
-    let _ = blood.drive_core.advance_span(mut prof, mut phase, .Dispatch)
     let r = k2_run_selected_with(mut disk, owner, selection, move h, mut prof, mut phase)
     if widened_after_reset {
         let wide_note = k2_wide_refusal()
