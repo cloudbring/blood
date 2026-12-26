@@ -235,10 +235,21 @@ priv fn try_push_num_slow(bytes: [u8], start: u64, close: u8, mut out: buf<std.j
     0
 }
 
-/// Fast infallible leaf push for plain ASCII strings, numbers, and branchless
-/// `true`/`false`/`null` starting at `start` (no leading whitespace) and terminated by `,`,
-/// `close`, or whitespace; returns `next_at >= 1` with `delim = bytes[next_at]` (or `0` at EOF),
-/// or `0` to fall back to `push_elem_slow`. Force-inlined into `push_objects_tmpl_run` and the `@inline(never)` forwarding wrapper `try_push_leaf`; other callers call `try_push_leaf`.
+/// Continue from the first non-plain byte. Leave malformed input to the diagnostic path.
+@inline(never)
+priv fn try_push_str_slow(bytes: [u8], start: u64, stop: u64, close: u8, mut out: buf<std.json.Value>, mut delim: u8) -> u64 {
+    let end: u64 = start
+    let value = get_str_from(bytes, mut end, start, stop) catch { std.json.Bad { .. } => return 0 }
+    delim = if end < bytes.len { bytes[end] } else { 0 }
+    if delim == close && out.len() == 0 { out.reserve(1) }
+    out.push(.Str { value })
+    end
+}
+
+/// Pushes a leaf starting at `start` (no leading whitespace). Numbers and literals require
+/// a comma, `close`, or whitespace. Strings leave delimiter validation to the caller.
+/// Returns the next offset and sets `delim` to the following byte (zero at EOF), or returns
+/// zero to fall back to `push_elem_slow`. Inlined into `push_objects_tmpl_run` and `try_push_leaf`.
 @inline(always) @overflow(wrap)
 priv fn try_push_leaf_inline(bytes: [u8], start: u64, close: u8, mut out: buf<std.json.Value>, mut delim: u8) -> u64 {
     let n: u64 = bytes.len
@@ -284,12 +295,14 @@ priv fn try_push_leaf_inline(bytes: [u8], start: u64, close: u8, mut out: buf<st
         let sfrom: u64 = start + 1
         let stop: u64 = std.json.stop_at(bytes, sfrom)
         if stop < n && bytes[stop] == '"' {
-            out.push(.Str { value: json_raw_str(bytes[sfrom..stop]) })
             let end: u64 = stop + 1
             delim = if end < n { bytes[end] } else { 0 }
+            // A closing delimiter after the first value proves a single slot suffices.
+            if delim == close && out.len() == 0 { out.reserve(1) }
+            out.push(.Str { value: json_raw_str(bytes[sfrom..stop]) })
             return end
         }
-        return 0
+        return try_push_str_slow(bytes, start, stop, close, mut out, mut delim)
     }
     let bd: u8 = c - 'f'
     if bd <= 14 && ((0x4001u64 >> (bd.to_u64() & 15)) & 1) != 0 {
@@ -326,8 +339,8 @@ priv fn push_key_slow(bytes: [u8], ks: u64, mut keys: buf<str>, mut err: ValErr)
     catch { std.json.Bad { .. } => { err = ValErr { pos: ks, stop, kind: .KeyStr, cap: err.cap }; 0 } }
 }
 
-/// Out-of-line fallback for containers, >=16 B/escaped strings, neg/float/>=9-digit numbers, EOF, or errors.
-@overflow(wrap)
+/// Fallback after a failed leaf push. A quote at the original cursor already failed string
+/// decoding (or was the last byte). After whitespace a template may still have an unread string.
 priv fn push_elem_slow(bytes: [u8], start: u64, depth: u64, mut out: buf<std.json.Value>, mut err: ValErr) -> u64 {
     let n: u64 = bytes.len
     let i: u64 = std.json.skip_ws(bytes, start)
@@ -335,9 +348,9 @@ priv fn push_elem_slow(bytes: [u8], start: u64, depth: u64, mut out: buf<std.jso
         let c: u8 = bytes[i]
         if c == '{' { return push_object_raw(bytes, i, depth, 0u64, mut out, mut err) }
         if c == '[' { return push_list_raw(bytes, i, depth, mut out, mut err) }
-        if c == '"' {
-            let stop: u64 = std.json.stop_at(bytes, i + 1)
-            if stop < n && bytes[stop] == '"' { out.push(.Str { value: json_raw_str(bytes[i + 1..stop]) }); return stop + 1 }
+        if c == '"' && i == start {
+            err = ValErr { pos: start, stop: 0, kind: .Elem, cap: err.cap }
+            return 0
         }
     }
     let at: u64 = i

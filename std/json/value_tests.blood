@@ -863,3 +863,38 @@ test "Value Show formats compact RFC 8259 JSON across all six kinds, round-trips
         assert reuse_buf == "ShowDoc { v: ${large.encode()} }"
     }
 }
+
+test "single string leaves reserve one value and preserve nested escapes" {
+    let _ = std.json.Value.parse("[]")?
+    let b0 = std.perf.heap_bytes()
+    let items = std.buf.new<std.json.Value>()
+    items.reserve(1)
+    items.push(.Str { value: "x" })
+    let one = std.perf.heap_bytes() - b0
+    assert items.len() == 1
+    let (a, b) = measure_parse_array(r#"["x"]"#)?
+    let (ae, be) = measure_parse_array(r#"["é\n"]"#)?
+    assert a == 1 && ae == 1 && b == one && be == one
+
+    let raw = r#"[[true,1,{"s":"é\n"}],[{"s":"a"},{"s":"long prefix exceeding inline storage\té","s":"last"}]]"#
+    let v = std.json.Value.parse(raw)?
+    assert v.encode() == raw
+    let obj = v.at(1)?.at(1)?
+    assert obj.get("s")?.as_str() == .Some("last")
+    assert match obj.get_first_view("s") {
+        .Some(x) => x.as_str() == .Some("long prefix exceeding inline storage\té"),
+        .None => false,
+    }
+    let (_, _, bad) = measure_parse_bad(r#"[{"s":"ok"},{"s":"\q"}]"#)
+    assert match bad {
+        .Some(e) => e.at == 17 && e.expected == "str" && (e.found is .Str),
+        .None => false,
+    }
+    let spaced = std.json.Value.parse(r#"[{"s":"x"},{"s": "é\n"}]"#)?
+    assert spaced.at(1)?.get("s")?.as_str() == .Some("é\n")
+
+    // One failed decode and one diagnostic replay, even when the unescape needs a heap buffer.
+    let (single, _, _) = measure_parse_bad(r#""a long string beyond inline storage\q""#)
+    let (nested, _, _) = measure_parse_bad(r#"["a long string beyond inline storage\q"]"#)
+    assert single > 0 && nested == 2 * single
+}
