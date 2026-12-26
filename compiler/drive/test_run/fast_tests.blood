@@ -1611,6 +1611,19 @@ test "K2 fast reach: exported const on empty bucket fails closed while plain con
             std.sys.Fs.make_dir_all("$dir/cold-$tag")?
             let o_f = owner.clone()
             let o_c = owner.clone()
+            // The reverse walk still rejects the export. Only a local request
+            // with a mounted library can reuse the certified project graph.
+            if !frozen_std {
+                let local = TestRequest { targets: req.targets.clone() }
+                let recovered = k2_select_cached(mut owner.clone(), .Some(prior.clone()), decls, q, local, args, "$dir/fast-$tag", .Update("$dir/local-$tag"), .None, false)?
+                let reference = k2_select(mut owner.clone(), .Some(prior.clone()), decls, blood.query.QueryRequest { mode: .Cold, ..q.clone() }, local, args, "$dir/cold-$tag", false)?
+                assert recovered.plan == reference.plan && recovered.plan.picks.len() == 2
+                assert recovered.reach is .Incremental(0)
+                assert !std.sys.Fs.exists("$dir/local-$tag")?
+                let unmounted = blood.query.QueryRequest { upstream: .None, ..q.clone() }
+                let fallback = k2_select_cached(mut owner.clone(), .Some(prior.clone()), decls, unmounted, local, args, "$dir/fast-$tag", .Read("$db/k2-reach"), .None, false)?
+                assert fallback.plan == reference.plan && fallback.reach is .Computed(1)
+            }
             let fast = k2_select_cached(mut o_f, .Some(prior.clone()), decls, q, req, args, "$dir/fast-$tag", .Read("$db/k2-reach"), .None, false)?
             let cold = k2_select(mut o_c, .Some(prior), decls, blood.query.QueryRequest { mode: .Cold, ..q }, req, args, "$dir/cold-$tag", false)?
             assert fast.plan == cold.plan && fast.reach is .Computed(1)
