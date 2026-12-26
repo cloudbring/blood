@@ -33,9 +33,15 @@ fn kv_run(mut disk: blood.drive_core.Disk, dir: str, root: str, req: TestRequest
 fn kv_remembered(mut disk: blood.drive_core.Disk, dir: str, root: str, req: TestRequest) -> K2Receipt needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
     blood.emit.EmitFault, NotFound, blood.drive_core.IoFailed, blood.drive_core.Corrupt, blood.drive_core.BackingRefused, HostRefusal
 } {
+    let prof = blood.drive_core.RunProfile.off()
+    kv_remembered_profiled(mut disk, dir, root, req, mut prof)?
+}
+
+priv fn kv_remembered_profiled(mut disk: blood.drive_core.Disk, dir: str, root: str, req: TestRequest, mut prof: blood.drive_core.RunProfile) -> K2Receipt needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    blood.emit.EmitFault, NotFound, blood.drive_core.IoFailed, blood.drive_core.Corrupt, blood.drive_core.BackingRefused, HostRefusal
+} {
     let id = blood.emit.BinaryIdentity.from_hash(blood.query.cd_hash(77), "")?
     let lib = kf_open_std(mut disk, dir, id)?
-    let prof = blood.drive_core.RunProfile.off()
     k2_test_remembered_with_fs(mut disk, kv_inv(dir, req, false), req, root, root, mut lib, id, mut prof, false)?
 }
 
@@ -651,8 +657,17 @@ test "K2 verdicts: bare clang resolves executable PATH entries, skips CWD and fa
 
         blood.drive_core.host_set_knob("CC", "$dir/missing_cc$exe_ext")
         assert k2_verdict_context_with(id, lib_hash, target, policy, true, true) is .None
-        let miss0 = kv_remembered(mut disk, dir, app_root, req)?
+        // A failed context lookup belongs to receipt_read too. With no picks only
+        // the whole-run lookup is needed, with picks per-test verdicts also try.
+        let stage = blood.drive_core.ProfileStage.ReceiptRead.wire_ordinal()
+        let empty_prof = blood.drive_core.RunProfile.on(0)
+        let empty = kv_remembered_profiled(mut disk, dir, app_root, TestRequest { filter: ["no-such-test"] }, mut empty_prof)?
+        assert !empty.ok && empty.refused == 1 && empty.picked == 0 && empty.executed == 0
+        assert empty_prof.stats[stage].calls == 1
+        let prof = blood.drive_core.RunProfile.on(0)
+        let miss0 = kv_remembered_profiled(mut disk, dir, app_root, req, mut prof)?
         assert miss0.ok && !miss0.replayed && miss0.executed == 3 && miss0.cached == 0
+        assert prof.stats[stage].calls == 2
         let miss1 = kv_remembered(mut disk, dir, app_root, req)?
         assert miss1.ok && !miss1.replayed && miss1.executed == 3 && miss1.cached == 0
 
