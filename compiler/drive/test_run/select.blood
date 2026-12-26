@@ -1425,9 +1425,20 @@ priv fn k2_reach_compute(
             return graphs
         }
         .Accepted { workspace } => {
-            if k2_base_read(store, k2_base_key(owner, q)) is .None &&
-                k2_graph_from_ws_cache(mut owner, move entries, q, ask)? is .Some((now, checks)) {
-                return K2ReachGraphs { now, work: .Incremental(checks), source: .Workspace(workspace) }
+            if k2_base_read(store, k2_base_key(owner, q)) is .None {
+                if k2_graph_from_ws_cache(mut owner, move entries, q, ask)? is .Some((now, checks)) {
+                    return K2ReachGraphs { now, work: .Incremental(checks), source: .Workspace(workspace) }
+                }
+                // An export can block the reverse walk even on a clean pin. With
+                // the same pin on both sides, the project delta proof checks all
+                // project roots against the certified library with an empty delta.
+                if move prior is .Some(base) && blood.query.CacheStamp.of(base) == blood.query.CacheStamp.of(owner) &&
+                    k2_graph_dirty_project_from_ws_cache(mut base, mut owner, q, ask)? is .Some((_, now, checks)) &&
+                    !now.untracked && now.gaps.len() == 0 {
+                    // The workspace slot also serves --all-reaching with these
+                    // seeds. Never publish project-only edges there.
+                    return K2ReachGraphs { now, work: .Incremental(checks), persist: false }
+                }
             }
             let (now, _, hit) = k2_graph_accepted(mut owner, q, dir, store)?
             if now.gaps.len() != 0 && !now.untracked {
