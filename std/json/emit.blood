@@ -23,6 +23,13 @@ priv fn swar_esc32(w: u32) -> u32 {
         | (w - 0x2020_2020)) & ~w) & 0x8080_8080
 }
 
+/// The overlapping first and last four bytes of a 4–7 byte string cover it completely.
+/// Only presence matters, so one escape mask can check both halves together.
+@inline(always)
+priv fn plain_short_words(first: u32, last: u32) -> bool {
+    swar_esc(first.to_u64() | (last.to_u64() << 32)) == 0
+}
+
 /// The lanes of `x` a JSON string escapes (`"`, `\`, `< 0x20`).
 @inline(always)
 priv fn esc_lanes16(x: simd<u8, 16>) -> simd<bool, 16> {
@@ -551,7 +558,7 @@ priv fn put_str_bytes_at(mut out: [u8], pos: u64, bytes: [u8]) -> u64 {
         } else if n >= 4 {
             let w0: u32 = std.bytes.load_u32_le(bytes, 0)
             let w1: u32 = std.bytes.load_u32_le(bytes, n - 4)
-            if (swar_esc32(w0) | swar_esc32(w1)) == 0u32 {
+            if plain_short_words(w0, w1) {
                 out[pos] = '"'
                 store_u32_le(mut out, pos + 1, w0)
                 store_u32_le(mut out, pos + n - 3, w1)
@@ -796,7 +803,7 @@ priv fn std.json.is_plain_json_short(bytes: [u8], n: u64) -> bool {
     } else if n >= 8 {
         (swar_esc(std.bytes.load_u64_le(bytes, 0)) | swar_esc(std.bytes.load_u64_le(bytes, n - 8))) == 0
     } else if n >= 4 {
-        (swar_esc32(std.bytes.load_u32_le(bytes, 0)) | swar_esc32(std.bytes.load_u32_le(bytes, n - 4))) == 0u32
+        plain_short_words(std.bytes.load_u32_le(bytes, 0), std.bytes.load_u32_le(bytes, n - 4))
     } else if n == 0 {
         true
     } else {
