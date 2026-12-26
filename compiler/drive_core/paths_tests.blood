@@ -670,6 +670,12 @@ test "check_cache_outside_checkout checks project and git work tree boundaries" 
     }
 }
 
+test "mountinfo resolves the final unterminated row after long options and blank lines" {
+    let options = std.text.repeat("lowerdir=/layer,", 512)
+    let table = "20 1 8:1 / / rw - overlay overlay $options\n\n21 20 8:1 /repo /mnt rw - ext4 /dev/sda1 rw"
+    assert mountinfo_resolve(table, "/mnt/cache") == .Some(("8:1", "/repo/cache"))
+}
+
 test "mountinfo_contains detects Linux bind mounts, overmounts, and octal escapes" {
     let table = std.text.join([
         "20 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw",
