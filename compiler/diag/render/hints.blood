@@ -69,7 +69,7 @@ priv fn view_escapes_hint(d: blood.Diag, pres: Option<blood.Presentation>) -> st
     if len is Option.Some(n) {
         let lword = blood.drive_core.cause_local_word(cause, n, pres)
         let prefix = if raw_local_name(n, pres) is Option.Some { "local " } else { "" }
-        let remedy = "write `.clone()` where the view is kept (a local cannot escape via `from`), or `move` $lword if it is owned, or declare `from {}` on the service or trait op when its result owns what it returns"
+        let remedy = "clone the borrowed value itself (for a string slice, `s[a..b].clone().replace(old, new)`) or `move` $lword if it is owned. A local cannot escape via `from`. For a service or trait op returning an owned result, declare `from {}`"
         return match loc {
             Option.Some(l) if l != n => "${blood.drive_core.cause_local_word(cause, l, pres)} holds a view of $prefix$lword past its scope: $remedy"
             _ => "the view borrows $prefix$lword past its scope: $remedy"
